@@ -1,18 +1,10 @@
-"""The LCD and the history dashboard must colour controller states alike.
-
-Both render the same `controller_id`, so a user glancing at the panel and then
-at the timeline should see the same colour for the same state. The two palettes
-are maintained in different files and had already drifted once: mode 20 was
-changed on the panel and left behind in the dashboard.
-"""
+"""The history dashboard's controller-state and target-SoC colour palettes."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
 import pytest
-
-from custom_components.solar_cube.solar_lcd import _MODE_ERROR_COLOR, _MODE_STATES
 
 DASHBOARDS = (
     Path(__file__).resolve().parent.parent
@@ -34,11 +26,6 @@ KEY_TO_STATE = {
     "DCH3": "21",
     "A-C": "7",
 }
-
-# Controller states the dashboard maps but the LCD does not know. The panel
-# currently shows "System Error" for these. Tracked here so the gap is visible
-# rather than forgotten; remove an entry once the LCD gains the mode.
-LCD_UNKNOWN_STATES = {"19", "21"}
 
 NAMED_COLOURS = {"cyan": "#00FFFF"}
 
@@ -63,61 +50,10 @@ def dashboard_colours(path: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("path", HISTORY, ids=lambda p: p.name)
-def test_shared_states_use_the_same_colour(path) -> None:
-    colours = dashboard_colours(path)
-    mismatches = []
-    for key, state in KEY_TO_STATE.items():
-        if state in LCD_UNKNOWN_STATES:
-            continue
-        expected = hex_of(_MODE_STATES[state][1])
-        actual = colours.get(key)
-        if actual != expected:
-            mismatches.append(f"{key} (state {state}): dashboard {actual} != LCD {expected}")
-    assert not mismatches, f"{path.name}: {mismatches}"
-
-
-@pytest.mark.parametrize("path", HISTORY, ids=lambda p: p.name)
-def test_every_lcd_mode_appears_in_the_dashboard(path) -> None:
-    """A mode on the panel with no timeline colour would render as a default."""
-    colours = dashboard_colours(path)
-    mapped = {state for key, state in KEY_TO_STATE.items() if key in colours}
-    missing = sorted(set(_MODE_STATES) - mapped)
-    assert not missing, f"{path.name}: LCD modes absent from the timeline: {missing}"
-
-
-@pytest.mark.parametrize("path", HISTORY, ids=lambda p: p.name)
-def test_discharge_to_grid_matches_the_export_colour(path) -> None:
-    """Regression: the panel moved to the export purple, the dashboard did not."""
-    from custom_components.solar_cube.solar_lcd import GRID_EXPORT_C
-
-    assert dashboard_colours(path)["DCH2"] == hex_of(GRID_EXPORT_C)
-
-
-@pytest.mark.parametrize("path", HISTORY, ids=lambda p: p.name)
 def test_both_languages_share_one_palette(path) -> None:
     """Colour is not a translatable property."""
     reference = dashboard_colours(HISTORY[0])
     assert dashboard_colours(path) == reference
-
-
-def test_the_unknown_state_gap_is_recorded() -> None:
-    """Keeps LCD_UNKNOWN_STATES honest: drop entries as the LCD gains modes."""
-    for state in LCD_UNKNOWN_STATES:
-        assert state not in _MODE_STATES, (
-            f"the LCD now knows state {state}; remove it from LCD_UNKNOWN_STATES "
-            "and give it a colour matching the dashboard"
-        )
-    assert set(KEY_TO_STATE.values()) >= LCD_UNKNOWN_STATES
-
-
-def test_error_colour_is_documented_as_differing() -> None:
-    """The panel shows red for an unknown state; the timeline shows black.
-
-    Recorded rather than asserted equal: black is deliberate on the timeline's
-    light background but would be invisible on the panel's dark one.
-    """
-    assert hex_of(_MODE_ERROR_COLOR) == "#FF0000"
-    assert dashboard_colours(HISTORY[0])["Unknown"] == "#000000"
 
 
 @pytest.mark.parametrize("path", HISTORY, ids=lambda p: p.name)
@@ -134,23 +70,6 @@ def test_every_controller_state_has_a_distinct_colour(path) -> None:
 
     clashes = {c: keys for c, keys in by_colour.items() if len(keys) > 1}
     assert not clashes, f"{path.name}: states sharing a colour: {clashes}"
-
-
-def test_lcd_modes_have_distinct_colours() -> None:
-    by_colour: dict[tuple[int, int, int], list[str]] = {}
-    for code, (_labels, colour) in _MODE_STATES.items():
-        by_colour.setdefault(colour, []).append(code)
-
-    clashes = {hex_of(c): codes for c, codes in by_colour.items() if len(codes) > 1}
-    assert not clashes, f"LCD modes sharing a colour: {clashes}"
-
-
-def test_flow_modes_reuse_their_tile_colour() -> None:
-    """Grid charge/discharge should read as the same flow as the grid tile."""
-    from custom_components.solar_cube.solar_lcd import GRID_EXPORT_C, GRID_IMPORT_C
-
-    assert _MODE_STATES["10"][1] == GRID_IMPORT_C
-    assert _MODE_STATES["20"][1] == GRID_EXPORT_C
 
 
 # ── Target SoC ramp ─────────────────────────────────────────────────────────────

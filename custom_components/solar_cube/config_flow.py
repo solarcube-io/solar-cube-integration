@@ -17,9 +17,6 @@ from .const import (
     CONF_ORG,
     CONF_REAPPLY_DASHBOARDS,
     CONF_RUN_FRONTEND_INSTALLER,
-    CONF_S1_LCD_BRIDGE_TOKEN,
-    CONF_S1_LCD_BRIDGE_URL,
-    CONF_S1_LCD_DISPLAY,
     DEFAULT_AGENTS_BUCKET,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
     DEFAULT_DATA_BUCKET,
@@ -28,9 +25,6 @@ from .const import (
     DEFAULT_ORG,
     DEFAULT_REAPPLY_DASHBOARDS,
     DEFAULT_RUN_FRONTEND_INSTALLER,
-    DEFAULT_S1_LCD_BRIDGE_TOKEN,
-    DEFAULT_S1_LCD_BRIDGE_URL,
-    DEFAULT_S1_LCD_DISPLAY,
     DEFAULT_URL,
     DOMAIN,
     INTERNAL_OPTION_KEYS,
@@ -157,15 +151,6 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_CONFIGURE_ENERGY_DASHBOARD,
                     default=DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                 ): bool,
-                vol.Optional(
-                    CONF_S1_LCD_DISPLAY, default=DEFAULT_S1_LCD_DISPLAY
-                ): bool,
-                vol.Optional(
-                    CONF_S1_LCD_BRIDGE_URL, default=DEFAULT_S1_LCD_BRIDGE_URL
-                ): str,
-                vol.Optional(
-                    CONF_S1_LCD_BRIDGE_TOKEN, default=DEFAULT_S1_LCD_BRIDGE_TOKEN
-                ): str,
             }
         )
 
@@ -286,15 +271,6 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_REAPPLY_DASHBOARDS: user_input.get(
                             CONF_REAPPLY_DASHBOARDS, DEFAULT_REAPPLY_DASHBOARDS
                         ),
-                        CONF_S1_LCD_DISPLAY: user_input.get(
-                            CONF_S1_LCD_DISPLAY, DEFAULT_S1_LCD_DISPLAY
-                        ),
-                        CONF_S1_LCD_BRIDGE_URL: user_input.get(
-                            CONF_S1_LCD_BRIDGE_URL, DEFAULT_S1_LCD_BRIDGE_URL
-                        ),
-                        CONF_S1_LCD_BRIDGE_TOKEN: user_input.get(
-                            CONF_S1_LCD_BRIDGE_TOKEN, DEFAULT_S1_LCD_BRIDGE_TOKEN
-                        ),
                     }
                 )
                 if token:
@@ -358,22 +334,6 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                     ),
                 ): bool,
-                vol.Optional(
-                    CONF_S1_LCD_DISPLAY,
-                    default=current.get(CONF_S1_LCD_DISPLAY, DEFAULT_S1_LCD_DISPLAY),
-                ): bool,
-                vol.Optional(
-                    CONF_S1_LCD_BRIDGE_URL,
-                    default=current.get(
-                        CONF_S1_LCD_BRIDGE_URL, DEFAULT_S1_LCD_BRIDGE_URL
-                    ),
-                ): str,
-                vol.Optional(
-                    CONF_S1_LCD_BRIDGE_TOKEN,
-                    default=current.get(
-                        CONF_S1_LCD_BRIDGE_TOKEN, DEFAULT_S1_LCD_BRIDGE_TOKEN
-                    ),
-                ): str,
             }
         )
 

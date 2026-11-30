@@ -265,8 +265,7 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 # Raw InfluxDB value -> display value scaling, derived from the definitions above.
-# Shared by the sensor platform and the LCD renderer so the conversion lives in
-# exactly one place.
+# Used by the sensor platform so the conversion lives in exactly one place.
 DIVISIONS: dict[str, float] = {
     definition["key"]: float(definition["division"])
     for definition in SENSOR_DEFINITIONS

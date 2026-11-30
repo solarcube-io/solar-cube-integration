@@ -8,7 +8,6 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
 - Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards.
-- Optional Solar Cube PRO S1 LCD status display via the companion [Solar LCD Bridge](#solar-cube-pro-s1-lcd-display-optional) project.
 
 ## Compatibility
 - Requires Home Assistant Core 2026.1.3 or newer, with frontend 20260107.2 or
@@ -65,81 +64,16 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.0 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.2.4`.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.3.0`.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
 
-## Solar Cube PRO S1 LCD display (optional)
+## Currency
 
-The integration can render a 170×320 status panel and push it to a Solar Cube PRO S1 LCD.
+The monetary sensors follow the currency configured in Home Assistant (Settings → System → General), falling back to `PLN` when none is set.
 
-USB access lives in a **separate companion project**, the Solar LCD Bridge:
-
-> <https://dev.azure.com/roygard/Solar%20Cube%20(Technology)/_git/Solar_LCD_Bridge>
-
-The integration renders the frame and POSTs it to the bridge over HTTP; the bridge writes it to the panel over USB. The wire format, endpoints and shared default token are pinned in that repository's `CONTRACT.md`, and both repositories have tests guarding their own half of it.
-
-Install the bridge from its own checkout:
-
-```bash
-sudo ./install.sh            # systemd service on the host
-sudo ./install.sh --docker   # container image for DinD appliances
-```
-
-Then enable **Solar Cube PRO S1 LCD display** in the Solar Cube options. The defaults (`http://solar_lcd_bridge:8765` and the shared default token) match the bridge's shipped configuration, so no further setup is normally needed.
-
-**Networking:** the bridge normally runs as a nested container under Docker-in-Docker, and Home Assistant reaches it from a sibling container over the shared Docker network, so it binds `0.0.0.0`. Loopback would only be reachable from inside the bridge's own container.
-
-**Authentication:** every request carries a shared secret in the `X-Bridge-Token` header. The bridge image and this integration ship with the *same* published default token.
-
-> That default is published in both repositories and is therefore **not a secret**. It keeps unrelated services and casual probes off the endpoint, nothing more. The real protections are that port 8765 is *not* published onto the host LAN and that the bridge is only reachable from the Docker network.
-
-Where you can set environment variables, override it on both sides:
-
-```bash
-openssl rand -hex 32     # -> BRIDGE_TOKEN on the bridge,
-                         #    and the "Solar LCD Bridge token" option here
-```
-
-**Currency:** the panel and the monetary sensors both follow the currency
-configured in Home Assistant (Settings → System → General), falling back to
-`PLN` when none is set. Polish shows the local symbol where one exists
-(`zł`, `€`, `Kč`); English shows the ISO code (`PLN`, `EUR`), which is clearer
-to a reader who is not local. A currency with no known symbol displays its code
-in both languages.
-
-Note that sensor units must be valid ISO 4217 codes — Home Assistant rejects
-anything else for `device_class: monetary` — so the symbols are display-only and
-never reach a sensor.
-
-**Diagnostics:** when the display is enabled the integration probes the bridge
-once at startup and checks that both sides speak the same protocol version and
-agree on the frame size. Anything that will not fix itself -- a rejected token,
-a version skew, a malformed bridge URL -- is reported in **Settings → Repairs**
-and cleared automatically once a frame is accepted. A bridge that is simply not
-running yet, or a panel that is unplugged, is treated as transient: the
-integration keeps retrying, backing off to once a minute, and says so in the log
-rather than raising a repair.
-
-Pillow is required for the renderer. Home Assistant ships it, so it is not declared as an integration requirement; if it is missing the integration logs an error and leaves the display off.
-
-### Previews
-
-Rendered examples of every display state, in both languages, live in
-[`docs/lcd_previews/`](docs/lcd_previews/) — start with the contact sheets.
-Regenerate them with `python3 tools/preview_lcd.py` after changing the renderer,
-the LCD strings or the fonts.
-
-### Font Awesome icons
-
-The LCD uses Font Awesome Solid glyphs. Pillow can only read `.woff2` when its bundled FreeType was compiled with brotli support, which is not guaranteed, so fetch the `.otf` desktop face:
-
-```bash
-./tools/fetch_fontawesome.sh
-```
-
-Without it the renderer falls back to simplified vector icons and logs a warning.
+Sensor units must be valid ISO 4217 codes — Home Assistant rejects anything else for `device_class: monetary`.
 
 ## Installing without HACS
 
@@ -160,8 +94,6 @@ pytest                      # unit tests
 ruff check .                # lint
 python scripts/validate_assets.py   # translations + dashboards parse and match
 ```
-
-The 45 MB vendored Font Awesome web bundle under `tools/` is git-ignored; run `tools/fetch_fontawesome.sh` if you need it locally.
 
 ## Branching
 All development branches have been consolidated into `main`. If you previously tracked other branches, switch to `main` to ensure you have the latest dashboards, config flow options, and dependency handling.

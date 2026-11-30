@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
@@ -19,28 +18,6 @@ if str(REPO_ROOT) not in sys.path:
 # test of a module that does not import the integration itself:
 # tests/test_packaging.py, run on its own.
 import custom_components.solar_cube  # noqa: E402, F401
-
-
-def _install_usb1_stub() -> None:
-    """Provide a minimal ``usb1`` stub so the bridge is importable without libusb.
-
-    The bridge calls ``sys.exit(1)`` when ``usb1`` is missing, which would abort
-    collection on machines without libusb installed.
-    """
-
-    if "usb1" in sys.modules:
-        return
-    try:
-        import usb1  # noqa: F401
-    except ImportError:
-        stub = types.ModuleType("usb1")
-        stub.USBError = type("USBError", (Exception,), {})
-        stub.USBContext = object
-        stub.USBDeviceHandle = object
-        sys.modules["usb1"] = stub
-
-
-_install_usb1_stub()
 
 
 @pytest.fixture(autouse=True)

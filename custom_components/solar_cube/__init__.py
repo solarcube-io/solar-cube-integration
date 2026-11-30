@@ -22,9 +22,6 @@ from .const import (
     CONF_ORG,
     CONF_REAPPLY_DASHBOARDS,
     CONF_RUN_FRONTEND_INSTALLER,
-    CONF_S1_LCD_BRIDGE_TOKEN,
-    CONF_S1_LCD_BRIDGE_URL,
-    CONF_S1_LCD_DISPLAY,
     DASHBOARD_DEPENDENCIES_PATH,
     DASHBOARD_SPECS,
     DATA_AUTOMATIONS_IMPORTED,
@@ -32,14 +29,9 @@ from .const import (
     DATA_LOVELACE_RETRY_SCHEDULED,
     DATA_RESTART_NOTIFICATION_SHOWN,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
-    DEFAULT_CURRENCY,
     DEFAULT_IMPORT_DASHBOARDS,
-    DEFAULT_LANGUAGE,
     DEFAULT_REAPPLY_DASHBOARDS,
     DEFAULT_RUN_FRONTEND_INSTALLER,
-    DEFAULT_S1_LCD_BRIDGE_TOKEN,
-    DEFAULT_S1_LCD_BRIDGE_URL,
-    DEFAULT_S1_LCD_DISPLAY,
     DOMAIN,
     ISSUE_DASHBOARDS_OUTDATED,
     ISSUE_RESTART_REQUIRED,
@@ -57,7 +49,6 @@ from .coordinator import (
     counter_guard_storage_key,
 )
 from .sensor_definitions import SENSOR_DEFINITIONS
-from .solar_lcd import SolarCubeLCDController
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.frontend import async_register_built_in_panel
@@ -92,15 +83,6 @@ SUPPRESSED_RELOADS = "suppressed_reloads"
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration (config entries only)."""
-    return True
-
-
-def _pillow_available() -> bool:
-    """Return True when Pillow can be imported (blocking; run in an executor)."""
-    try:
-        import PIL  # noqa: F401
-    except ImportError:
-        return False
     return True
 
 
@@ -274,45 +256,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _report_restart_required(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    # Optional: start Solar Cube PRO S1 LCD display controller.
-    if config.get(CONF_S1_LCD_DISPLAY, DEFAULT_S1_LCD_DISPLAY):
-        # Pillow ships with Home Assistant, so it is not declared as a
-        # requirement for every user of this integration. Fail loudly rather
-        # than silently rendering nothing if it is somehow unavailable.
-        if not await hass.async_add_executor_job(_pillow_available):
-            LOGGER.error(
-                "The Solar Cube PRO S1 LCD display is enabled but Pillow is not "
-                "installed; the display will stay off. Install Pillow or turn "
-                "off '%s' in the integration options",
-                CONF_S1_LCD_DISPLAY,
-            )
-            return True
-
-        lang = normalize_language(config.get(CONF_LANGUAGE), DEFAULT_LANGUAGE)
-        bridge_url = config.get(CONF_S1_LCD_BRIDGE_URL, DEFAULT_S1_LCD_BRIDGE_URL)
-        bridge_token = config.get(
-            CONF_S1_LCD_BRIDGE_TOKEN, DEFAULT_S1_LCD_BRIDGE_TOKEN
-        )
-        # Keep the panel in step with the monetary sensors, which use the same
-        # resolution: a configured currency wins, otherwise PLN.
-        configured = getattr(hass.config, "currency", None)
-        currency = (
-            configured.strip()
-            if isinstance(configured, str) and configured.strip()
-            else DEFAULT_CURRENCY
-        )
-        lcd_controller = SolarCubeLCDController(
-            hass, entry, lang, bridge_url, bridge_token, currency
-        )
-        lcd_controller.start()
-        domain_data[DATA_ENTRIES][entry.entry_id]["lcd_controller"] = lcd_controller
-        LOGGER.info(
-            "Solar Cube S1 LCD display activated (bridge=%s, lang=%s, currency=%s)",
-            bridge_url,
-            lang,
-            currency,
-        )
 
     return True
 
@@ -652,10 +595,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry_data = domain_data[DATA_ENTRIES].pop(entry.entry_id, None)
     if entry_data is None:
         return True
-
-    # Stop LCD controller if running.
-    if (lcd_controller := entry_data.get("lcd_controller")) is not None:
-        await lcd_controller.async_stop()
 
     if (api := entry_data.get("api")) is not None:
         try:

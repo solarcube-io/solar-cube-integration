@@ -1,8 +1,8 @@
 """Completeness checks for every user-facing string.
 
 Missing or mismatched translations degrade silently at runtime -- Home Assistant
-renders a raw key, the LCD falls back to English -- so they are asserted here
-rather than left to be spotted on a screenshot.
+renders a raw key -- so they are asserted here rather than left to be spotted
+on a screenshot.
 """
 from __future__ import annotations
 
@@ -13,11 +13,6 @@ from pathlib import Path
 import pytest
 
 from custom_components.solar_cube import const
-from custom_components.solar_cube.solar_lcd import (
-    _MODE_ERROR_LABELS,
-    _MODE_STATES,
-    _STRINGS,
-)
 
 COMPONENT = Path(__file__).resolve().parent.parent / "custom_components" / "solar_cube"
 TRANSLATIONS = COMPONENT / "translations"
@@ -137,45 +132,16 @@ class TestFlowCoverage:
             assert step["title"] and step["description"]
 
 
-class TestLcdStrings:
-    """The LCD carries its own string table, independent of translations/."""
+class TestLcdOptionsRemoved:
+    """The panel is rendered by the Solar LCD Bridge, which reads InfluxDB itself;
+    nothing about it is configured in Home Assistant any more."""
 
-    def _source(self) -> str:
-        return (COMPONENT / "solar_lcd.py").read_text(encoding="utf-8")
-
-    def _table(self) -> str:
-        src = self._source()
-        return src[src.index("_STRINGS: dict") : src.index("_FA_SOLID_CODEPOINTS")]
-
-    def test_every_label_has_every_language(self) -> None:
-        for key, values in _STRINGS.items():
-            for lang in LANGUAGES:
-                assert values.get(lang), f"{key} missing {lang}"
-
-    def test_every_controller_mode_has_every_language(self) -> None:
-        for code, (labels, _colour) in _MODE_STATES.items():
-            for lang in LANGUAGES:
-                assert labels.get(lang), f"mode {code} missing {lang}"
-        for lang in LANGUAGES:
-            assert _MODE_ERROR_LABELS.get(lang)
-
-    def test_no_label_is_defined_but_never_rendered(self) -> None:
-        """Dead labels drift out of sync and mislead translators."""
-        src = self._source()
-        table = self._table()
-        rest = src.replace(table, "")
-        keys = re.findall(r'^\s*"(\w+)":\s*\{', table, re.M)
-        unused = [k for k in keys if not re.search(rf"""['"]{k}['"]""", rest)]
-        assert not unused, f"unused LCD labels: {unused}"
-
-    def test_polish_spelling_of_known_regressions(self) -> None:
-        """Typos that shipped once and must not come back."""
-        src = self._source()
-        for wrong, right in (
-            ("Autokonsupcja", "Autokonsumpcja"),
-            ("Rozladowywanie", "Rozładowywanie"),
-        ):
-            assert wrong not in src, f"{wrong!r} should be {right!r}"
+    @pytest.mark.parametrize("lang", LANGUAGES)
+    def test_no_lcd_key_is_left_in_the_translations(self, lang) -> None:
+        raw = (TRANSLATIONS / f"{lang}.json").read_text(encoding="utf-8")
+        assert "s1_lcd" not in raw
+        assert "lcd_bridge" not in raw
+        assert "lcd_bridge_problem" not in load(lang)["issues"]
 
 
 class TestDashboardTranslations:
@@ -283,12 +249,6 @@ class TestRequestedWording:
     revert it."""
 
     @pytest.mark.parametrize("lang", ("en", "pl"))
-    def test_the_lcd_option_names_the_pro_without_the_model_number(self, lang) -> None:
-        for label in _labels_for(lang, "s1_lcd_display"):
-            assert "Solar Cube PRO" in label
-            assert "S1" not in label
-
-    @pytest.mark.parametrize("lang", ("en", "pl"))
     def test_the_reapply_option_reads_as_a_sentence(self, lang) -> None:
         """It appeared in the UI as the raw key `reapply_dashboards`."""
         labels = _labels_for(lang, "reapply_dashboards")
@@ -306,8 +266,7 @@ class TestHassfestRules:
     @pytest.mark.parametrize("lang", ("en", "pl"))
     def test_no_translation_string_contains_a_url(self, lang) -> None:
         """hassfest: "the string should not contain URLs, please use description
-        placeholders instead". The bridge URL option carried its default in the
-        label, which failed the check.
+        placeholders instead".
         """
         offenders: list[str] = []
 
