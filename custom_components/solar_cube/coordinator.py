@@ -12,6 +12,7 @@ from .const import (
     CONF_DATA_BUCKET,
     DOMAIN,
     FORECAST_UPDATE_INTERVAL,
+    LOAD_ADVICE_UPDATE_INTERVAL,
     OPTIMAL_ACTIONS_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
 )
@@ -234,6 +235,26 @@ class SolarCubeOptimalActionsCoordinator(_SolarCubeCoordinator):
 
     async def _async_fetch(self) -> list[dict[str, Any]]:
         return await self.api.async_get_optimal_actions(
+            bucket=self._agents_bucket,
+            hass_timezone=self.hass.config.time_zone,
+        )
+
+
+class SolarCubeLoadAdviceCoordinator(_SolarCubeCoordinator):
+    """Coordinator for the flexible-load advice: {load: [slot, ...]}."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: SolarCubeApi,
+        entry_data: dict[str, Any],
+    ) -> None:
+        super().__init__(
+            hass, api, entry_data, "load_advice", LOAD_ADVICE_UPDATE_INTERVAL
+        )
+
+    async def _async_fetch(self) -> dict[str, list[dict[str, Any]]]:
+        return await self.api.async_get_load_advice(
             bucket=self._agents_bucket,
             hass_timezone=self.hass.config.time_zone,
         )

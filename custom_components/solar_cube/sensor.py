@@ -9,7 +9,19 @@ from .coordinator import (
     LAST_UPDATE_KEY,
     SolarCubeDataCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
+)
+from .load_advice import (
+    LEVELS,
+    LOADS,
+    SolarCubeLoadAdviceEntity,
+    async_add_load_advice_entities,
+    current_slot,
+    decode_reasons,
+    next_change,
+    slot_level,
+    upcoming,
 )
 from .sensor_definitions import scale_value
 
@@ -153,6 +165,7 @@ async def async_setup_entry(
     data_coordinator: SolarCubeDataCoordinator = data["data_coordinator"]
     forecast_coordinator: SolarCubeForecastCoordinator = data["forecast_coordinator"]
     optimal_coordinator: SolarCubeOptimalActionsCoordinator = data["optimal_coordinator"]
+    advice_coordinator: SolarCubeLoadAdviceCoordinator = data["advice_coordinator"]
 
     sensors: list[SensorEntity] = []
 
@@ -240,6 +253,17 @@ async def async_setup_entry(
         )
 
     async_add_entities(sensors)
+
+    # Flexible-load advice: only for the loads the plan has advice for.
+    async_add_load_advice_entities(
+        entry,
+        advice_coordinator,
+        async_add_entities,
+        lambda load: (
+            SolarCubeLoadAdviceSensor(advice_coordinator, entry, load),
+            SolarCubeLoadAdviceCostSensor(advice_coordinator, entry, load),
+        ),
+    )
 
 
 class SolarCubeEntity(CoordinatorEntity[Any], SensorEntity):
@@ -371,6 +395,79 @@ class SolarCubeSeriesPointSensor(SolarCubeEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         item = _series_point_at(self.coordinator.data, self._hours)
         return {"forecast_time": item.get("dt") if item else None}
+
+
+class SolarCubeLoadAdviceSensor(SolarCubeLoadAdviceEntity, SensorEntity):
+    """The advice for one flexible load in the slot in progress."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_translation_key = "load_advice"
+    # Rewritten every quarter hour as the window moves on.
+    _unrecorded_attributes = frozenset({"upcoming"})
+
+    def __init__(
+        self,
+        coordinator: SolarCubeLoadAdviceCoordinator,
+        entry: ConfigEntry,
+        load: str,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            load=load,
+            unique_id=f"{_unique_id_prefix(entry)}_{load}_advice",
+            device_info=_device_info(entry),
+            name=f"{entry.title} {LOADS[load][0]} Advice",
+        )
+        self._attr_options = list(LEVELS)
+
+    @property
+    def native_value(self) -> str | None:
+        level = slot_level(self._slot)
+        return None if level is None else LEVELS[level]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        now = dt_util.now()
+        slot = current_slot(self._slots, now) or {}
+        change = next_change(self._slots, now, slot_level)
+        return {
+            "level": slot_level(slot),
+            "reasons": decode_reasons(slot.get("reason")),
+            "next_change": change["start"].isoformat() if change else None,
+            "next_level": slot_level(change),
+            "upcoming": upcoming(self._slots, now),
+        }
+
+
+class SolarCubeLoadAdviceCostSensor(SolarCubeLoadAdviceEntity, SensorEntity):
+    """The plan's cost of one flexible load's energy in the slot in progress.
+
+    Unknown while hems_agent plans on fallback prices, which it does not cost.
+    """
+
+    # The unit of the buy and sell price sensors.
+    _attr_native_unit_of_measurement = "per kWh"
+
+    def __init__(
+        self,
+        coordinator: SolarCubeLoadAdviceCoordinator,
+        entry: ConfigEntry,
+        load: str,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            load=load,
+            unique_id=f"{_unique_id_prefix(entry)}_{load}_cost_per_kwh",
+            device_info=_device_info(entry),
+            name=f"{entry.title} {LOADS[load][0]} Cost per kWh",
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        cost = (self._slot or {}).get("cost")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            return None
+        return _round_float(float(cost))
 
 
 class SolarCubeKwhTotalSensor(SolarCubeEntity):

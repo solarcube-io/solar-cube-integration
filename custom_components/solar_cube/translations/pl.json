@@ -63,6 +63,35 @@
       "unknown": "Nieoczekiwany błąd. Sprawdź logi, aby uzyskać szczegóły."
     }
   },
+  "entity": {
+    "sensor": {
+      "load_advice": {
+        "state": {
+          "certainly_not": "Zdecydowanie nie",
+          "rather_not": "Raczej nie",
+          "rather_yes": "Raczej tak",
+          "certainly_yes": "Zdecydowanie tak"
+        },
+        "state_attributes": {
+          "level": {
+            "name": "Poziom"
+          },
+          "reasons": {
+            "name": "Powody"
+          },
+          "next_change": {
+            "name": "Następna zmiana"
+          },
+          "next_level": {
+            "name": "Następny poziom"
+          },
+          "upcoming": {
+            "name": "Nadchodzące poziomy"
+          }
+        }
+      }
+    }
+  },
   "issues": {
     "restart_required": {
       "title": "Wymagany restart",

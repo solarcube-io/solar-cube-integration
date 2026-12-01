@@ -37,6 +37,21 @@ OPTIMAL_ACTION_FIELDS: tuple[str, ...] = (
     "cs/opt_actions/pg",
 )
 
+# Flexible loads of the plan's advice (cs/advice/<load>). hems_agent writes them
+# only for the loads the site's profile declares.
+ADVICE_LOADS: tuple[str, ...] = ("ev_charge", "heating", "water_heating")
+
+# Fields pulled by the load-advice query, mapped to (load, slot key).
+ADVICE_FIELDS: dict[str, tuple[str, str]] = {
+    f"cs/advice/{load}{suffix}": (load, slot_key)
+    for load in ADVICE_LOADS
+    for suffix, slot_key in (
+        ("", "level"),
+        ("_reason", "reason"),
+        ("_cost_per_kwh", "cost"),
+    )
+}
+
 
 class SolarCubeApiAuthError(Exception):
     """Raised when InfluxDB returns an authentication error (401)."""
@@ -252,3 +267,45 @@ class SolarCubeApi:
         return [
             {"dt": hour_key, **data} for hour_key, data in sorted(actions.items())
         ]
+
+    async def async_get_load_advice(
+        self, bucket: str, hass_timezone: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return the advice slots per flexible load, ordered by start time.
+
+        Each slot is ``{"start", "level", "reason", "cost"}`` with ``start`` a
+        local datetime; a field without a point stays None. The range starts half
+        an hour back so the slot in progress is included. A load is listed only
+        when it has at least one level, so a site without flexible loads gets an
+        empty dict.
+        """
+
+        flux = (
+            f"from(bucket: {self._bucket_literal(bucket)})\n"
+            "  |> range(start: -30m, stop: 32h)\n"
+            '  |> filter(fn: (r) => r["_measurement"] == "cs")\n'
+            "  |> filter(fn: (r) => contains(value: r[\"_field\"], set: "
+            f"{self._field_set_literal(ADVICE_FIELDS)}))"
+        )
+        result = await self._async_query(flux, "load_advice")
+
+        tz = dt_util.get_time_zone(hass_timezone) or dt_util.DEFAULT_TIME_ZONE
+        slots: dict[str, dict[datetime, dict[str, Any]]] = {}
+
+        for table in result:
+            for record in table.records:
+                mapped = ADVICE_FIELDS.get(record.get_field())
+                if mapped is None:
+                    continue
+                load, slot_key = mapped
+                start = self._record_local_time(record, tz)
+                slot = slots.setdefault(load, {}).setdefault(
+                    start, {"start": start, "level": None, "reason": None, "cost": None}
+                )
+                slot[slot_key] = record.get_value()
+
+        return {
+            load: [by_start[start] for start in sorted(by_start)]
+            for load, by_start in slots.items()
+            if any(slot["level"] is not None for slot in by_start.values())
+        }

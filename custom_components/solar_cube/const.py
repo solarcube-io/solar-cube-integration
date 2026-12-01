@@ -128,6 +128,9 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
 UPDATE_INTERVAL: Final = timedelta(seconds=30)
 FORECAST_UPDATE_INTERVAL: Final = timedelta(minutes=30)
 OPTIMAL_ACTIONS_UPDATE_INTERVAL: Final = timedelta(minutes=30)
+# The advice entities move to the next slot on the quarter hour from the cached
+# plan; the poll only picks up a new plan.
+LOAD_ADVICE_UPDATE_INTERVAL: Final = timedelta(minutes=5)
 
 
 def normalize_language(value: str | None, fallback: str = DEFAULT_LANGUAGE) -> str:

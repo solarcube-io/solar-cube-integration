@@ -53,6 +53,7 @@ def mock_api():
         )
         api.async_get_forecast = AsyncMock(return_value=[])
         api.async_get_optimal_actions = AsyncMock(return_value=[])
+        api.async_get_load_advice = AsyncMock(return_value={})
         api.close = MagicMock()
         yield api
 
@@ -283,6 +284,7 @@ class TestFrontendInstallerNeverRunsUnderTest:
             api.async_query_last_batch = AsyncMock(return_value={})
             api.async_get_forecast = AsyncMock(return_value={})
             api.async_get_optimal_actions = AsyncMock(return_value={})
+            api.async_get_load_advice = AsyncMock(return_value={})
             await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
 
