@@ -7,6 +7,7 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 - Sensors for live power, voltages, accumulated energy, SoC, prices, controller metadata, and optimisation savings — all grouped under a single **Solar Cube** device.
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
+- [Flexible-load advice](#flexible-load-advice) for EV charging, heating and hot water, ready for automations.
 - Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards.
 
 ## Compatibility
@@ -64,7 +65,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.0 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.3.0`.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.4.0`.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
@@ -74,6 +75,33 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
 The monetary sensors follow the currency configured in Home Assistant (Settings → System → General), falling back to `PLN` when none is set.
 
 Sensor units must be valid ISO 4217 codes — Home Assistant rejects anything else for `device_class: monetary`.
+
+## Flexible-load advice
+
+Solar Cube HEMS plans, per 15-minute slot, whether a flexible load should run (`cs/advice/<load>` in the agents bucket). Entities are created only for the loads the site's profile declares — EV charging (`ev_charge`), heating (`heating`), hot water (`water_heating`) — and appear without a restart once the plan first carries them. They move to the next slot on the quarter hour and are unavailable while the plan has no slot in progress, e.g. when the HEMS has stopped writing it.
+
+| Entity | State | Attributes |
+| --- | --- | --- |
+| `sensor.solar_cube_<load>_advice` | `certainly_not`, `rather_not`, `rather_yes`, `certainly_yes` | `level` (0–3), `reasons`, `next_change`, `next_level`, `upcoming` |
+| `binary_sensor.solar_cube_<load>_recommended` | `on` from `rather_yes` (level ≥ 2) | `next_change` (when it next turns on or off) |
+| `sensor.solar_cube_<load>_cost_per_kwh` | the plan's cost of the load's energy in this slot, per kWh; unknown with fallback prices | — |
+
+- `reasons` lists the decoded reason bits: `pv_surplus`, `cheap`, `grid_limit`, `peak_price`, `battery_would_cover`, `no_heating_demand`, `comfort`, `fallback_prices`.
+- `upcoming` covers the next 24 h, one entry per run of equal levels: `{start, end, level}`. It is not recorded in the history database.
+- A binary consumer (charger, boiler relay) follows the `recommended` binary sensor. A heat pump with SG Ready maps the level to states 1–4: 0 blocked, 1 normal, 2 recommended on, 3 forced on.
+
+```yaml
+automation:
+  - alias: Hot water when Solar Cube recommends it
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.solar_cube_water_heating_recommended
+        to: ["on", "off"]  # leaves the switch alone while the advice is unavailable
+    actions:
+      - action: "switch.turn_{{ trigger.to_state.state }}"
+        target:
+          entity_id: switch.boiler
+```
 
 ## Installing without HACS
 
