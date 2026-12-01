@@ -13,7 +13,6 @@ from custom_components.solar_cube.const import (
     CONF_IMPORT_DASHBOARDS,
     CONF_ORG,
     CONF_RUN_FRONTEND_INSTALLER,
-    CONF_S1_LCD_DISPLAY,
     DATA_ENTRIES,
     DOMAIN,
     OPT_ORPHAN_CLEANUP_DONE,
@@ -32,7 +31,6 @@ ENTRY_DATA = {
     CONF_AGENTS_BUCKET: "agents",
     CONF_IMPORT_DASHBOARDS: False,
     CONF_CONFIGURE_ENERGY_DASHBOARD: False,
-    CONF_S1_LCD_DISPLAY: False,
     # Left at its default (True) this ran the real installer, which downloads
     # third-party JavaScript; the autouse guard in conftest now also blocks it.
     CONF_RUN_FRONTEND_INSTALLER: False,
@@ -197,79 +195,60 @@ class TestSetupFailure:
         assert any(f["context"]["source"] == "reauth" for f in flows)
 
 
-class TestLcdGating:
-    async def test_lcd_is_skipped_when_pillow_is_missing(
-        self, hass, mock_api, caplog
-    ) -> None:
+class TestUpgradeFromLcdOptions:
+    """Entries stored by 0.2.x still carry the removed ``s1_lcd_*`` keys."""
+
+    async def test_stale_lcd_keys_are_ignored(self, hass, mock_api, caplog) -> None:
         config_entry = MockConfigEntry(
             domain=DOMAIN,
             unique_id=DOMAIN,
             title="Solar Cube",
-            data={**ENTRY_DATA, CONF_S1_LCD_DISPLAY: True},
+            data={
+                **ENTRY_DATA,
+                "s1_lcd_display": True,
+                "s1_lcd_bridge_url": "http://solar_lcd_bridge:8765",
+                "s1_lcd_bridge_token": "solar-cube-lcd-default",
+            },
         )
         config_entry.add_to_hass(hass)
 
-        with patch(
-            "custom_components.solar_cube._pillow_available", return_value=False
-        ):
-            assert await hass.config_entries.async_setup(config_entry.entry_id)
-            await hass.async_block_till_done()
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
 
-        assert "Pillow is not installed" in caplog.text
-        assert (
-            "lcd_controller" not in hass.data[DOMAIN][DATA_ENTRIES][
-                config_entry.entry_id
-            ]
-        )
+        assert config_entry.state is ConfigEntryState.LOADED
+        assert "lcd_controller" not in hass.data[DOMAIN][DATA_ENTRIES][
+            config_entry.entry_id
+        ]
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+        assert "LCD" not in caplog.text
+
+        # The entry still unloads cleanly.
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert config_entry.state is ConfigEntryState.NOT_LOADED
 
 
-class TestLcdCurrency:
-    """The panel must agree with the monetary sensors."""
+class TestSensorCurrency:
+    """Monetary sensors use Home Assistant's currency, falling back to PLN."""
 
-    async def _setup_with_currency(self, hass, mock_api, currency):
+    async def _unit(self, hass, mock_api, currency):
         hass.config.currency = currency
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            unique_id=DOMAIN,
-            title="Solar Cube",
-            data={**ENTRY_DATA, CONF_S1_LCD_DISPLAY: True},
-        )
-        entry.add_to_hass(hass)
-        with patch(
-            "custom_components.solar_cube.SolarCubeLCDController", autospec=True
-        ) as controller:
-            assert await hass.config_entries.async_setup(entry.entry_id)
-            await hass.async_block_till_done()
-        return controller
-
-    async def test_configured_currency_reaches_the_renderer(
-        self, hass, mock_api
-    ) -> None:
-        controller = await self._setup_with_currency(hass, mock_api, "EUR")
-        assert controller.call_args.args[5] == "EUR"
-
-    async def test_unset_currency_falls_back_to_pln(self, hass, mock_api) -> None:
-        from custom_components.solar_cube.const import DEFAULT_CURRENCY
-
-        controller = await self._setup_with_currency(hass, mock_api, "")
-        assert controller.call_args.args[5] == DEFAULT_CURRENCY
-
-    async def test_the_panel_and_the_sensors_agree(self, hass, mock_api) -> None:
-        """Regression guard: the panel used a hard-coded currency while the
-        sensors used the configured one, so they could disagree."""
-        hass.config.currency = "EUR"
         entry = MockConfigEntry(
             domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=ENTRY_DATA
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-
-        from custom_components.solar_cube.solar_lcd import currency_label
-
         sensor = hass.states.get("sensor.solar_cube_optimised_energy_total_savings")
-        assert sensor.attributes["unit_of_measurement"] == "EUR"
-        assert currency_label(hass.config.currency, "en") == "EUR"
+        return sensor.attributes["unit_of_measurement"]
+
+    async def test_configured_currency_is_used(self, hass, mock_api) -> None:
+        assert await self._unit(hass, mock_api, "EUR") == "EUR"
+
+    async def test_unset_currency_falls_back_to_pln(self, hass, mock_api) -> None:
+        from custom_components.solar_cube.const import DEFAULT_CURRENCY
+
+        assert await self._unit(hass, mock_api, "") == DEFAULT_CURRENCY
 
 
 class TestFrontendInstallerNeverRunsUnderTest:

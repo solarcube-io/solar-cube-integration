@@ -1,13 +1,12 @@
 [project]
 name = "solar-cube-integration"
-version = "0.2.4"
+version = "0.3.0"
 description = "Home Assistant integration for Solar Cube HEMS"
 requires-python = ">=3.13"
 
 [tool.ruff]
 target-version = "py313"
 line-length = 88
-extend-exclude = ["tools/fontawesome-free-*-web"]
 
 [tool.ruff.lint]
 select = [
@@ -40,8 +39,6 @@ ignore = [
 "tests/*" = ["S", "BLE", "TRY"]
 # S105: these are option *key* names, not credentials.
 "custom_components/solar_cube/const.py" = ["S105"]
-# S310: the bridge URL is operator-supplied configuration, not attacker input.
-"custom_components/solar_cube/solar_lcd.py" = ["S310"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["custom_components"]

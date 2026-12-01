@@ -10,9 +10,8 @@ pytest-homeassistant-custom-component==0.13.308
 # have. Raise both together.
 influxdb-client==1.43.0
 
-# Optional at runtime (Home Assistant ships both), required to exercise the
-# LCD renderer and the frontend-dependent config flow tests.
-Pillow>=10.0.0
+# Optional at runtime (Home Assistant ships it), required to exercise the
+# frontend-dependent config flow tests.
 home-assistant-frontend
 
 pytest-cov

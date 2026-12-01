@@ -30,9 +30,8 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      # `ruff format` is deliberately not enforced yet: the LCD renderer relies
-      # on hand-aligned columns for readability. Adopting the formatter is a
-      # separate, self-contained change.
+      # `ruff format` is deliberately not enforced yet. Adopting the formatter
+      # is a separate, self-contained change.
 
   test:
     name: Pytest

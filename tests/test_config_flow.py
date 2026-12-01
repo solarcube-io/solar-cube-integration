@@ -15,8 +15,6 @@ from custom_components.solar_cube.const import (
     CONF_DATA_BUCKET,
     CONF_ORG,
     CONF_RUN_FRONTEND_INSTALLER,
-    CONF_S1_LCD_BRIDGE_TOKEN,
-    DEFAULT_S1_LCD_BRIDGE_TOKEN,
     DOMAIN,
     INTERNAL_OPTION_KEYS,
     OPT_ORPHAN_CLEANUP_DONE,
@@ -89,15 +87,18 @@ class TestUserFlow:
         key = next(k for k in schema if k == CONF_RUN_FRONTEND_INSTALLER)
         assert key.default() is True
 
-    async def test_bridge_token_defaults_to_the_shared_value(self, hass) -> None:
-        """Must match the bridge image default so the LCD works unconfigured."""
+    async def test_no_lcd_field_is_offered(self, hass, mock_validate) -> None:
+        """The Solar LCD Bridge reads InfluxDB itself; nothing to configure here."""
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
-        schema = result["data_schema"].schema
-        key = next(k for k in schema if k == CONF_S1_LCD_BRIDGE_TOKEN)
-        assert key.default() == DEFAULT_S1_LCD_BRIDGE_TOKEN
-        assert DEFAULT_S1_LCD_BRIDGE_TOKEN
+        assert not [k for k in result["data_schema"].schema if "lcd" in str(k)]
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], USER_INPUT
+        )
+        assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
+        assert not [k for k in result["data"] if "lcd" in k]
 
     @pytest.mark.parametrize(
         ("error", "expected"),
@@ -231,6 +232,44 @@ class TestOptionsFlow:
             },
         )
         assert result["data"][CONF_TOKEN] == "brand-new"
+
+
+    async def test_no_lcd_field_is_offered_and_stale_keys_are_dropped(
+        self, hass, mock_validate
+    ) -> None:
+        """An entry upgraded from 0.2.x still stores s1_lcd_*; saving the
+        options must not offer them again nor carry them over."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id=DOMAIN,
+            title="Solar Cube",
+            data={**USER_INPUT, "s1_lcd_display": True},
+            options={
+                CONF_TOKEN: "old",
+                "s1_lcd_display": True,
+                "s1_lcd_bridge_url": "http://solar_lcd_bridge:8765",
+                "s1_lcd_bridge_token": "solar-cube-lcd-default",
+            },
+        )
+        entry.add_to_hass(hass)
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert result["type"] is data_entry_flow.FlowResultType.FORM
+        assert not [k for k in result["data_schema"].schema if "lcd" in str(k)]
+
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_URL: "http://influx:8086",
+                CONF_ORG: "solarcube",
+                CONF_DATA_BUCKET: "db",
+                CONF_AGENTS_BUCKET: "agents",
+                "import_dashboards": True,
+                "configure_energy_dashboard": False,
+            },
+        )
+        assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
+        assert not [k for k in result["data"] if "lcd" in k]
 
 
 class TestReauthFlow:
