@@ -42,6 +42,7 @@ const TEXTS = {
     idle: "idle",
     batteryEms: "Battery + EMS",
     evAdvice: "EV charging advice",
+    schedule: "Schedule, 24 h",
     chargeNowUntil: "Charge now, until",
     nextWindow: "Next charging window",
     noWindow: "No charging window in the next 24 h",
@@ -91,6 +92,7 @@ const TEXTS = {
     idle: "postój",
     batteryEms: "Bateria + EMS",
     evAdvice: "Rekomendacja ładowania EV",
+    schedule: "Harmonogram 24 h",
     chargeNowUntil: "Ładuj teraz, do",
     nextWindow: "Następne okno ładowania",
     noWindow: "Brak okna ładowania w ciągu 24 h",
@@ -546,33 +548,52 @@ class SolarCubeEvCard extends HTMLElement {
     const essWatts = num(this._state(keys.ess_active_power)); // discharge positive
     const moving = essWatts !== null && Math.abs(essWatts) >= FLOW_THRESHOLD_W;
     const direction = moving ? (essWatts > 0 ? "discharging" : "charging") : null;
-    const directionText = essWatts === null ? "" : moving ? t[direction] : t.idle;
-    const ems = this._emsSection(keys);
+    const directionText = escapeHtml(essWatts === null ? "" : moving ? t[direction] : t.idle);
+    const powerText = escapeHtml(this._powerText(essWatts === null ? null : Math.abs(essWatts)));
+    const voltageText = `${voltage === null ? "--" : voltage.toFixed(0)} V`;
+    const advice = this._evAdvice(keys);
+    // With the EMS advice beside it, the battery's own values take one line.
+    const batteryValues = advice
+      ? `<div class="label">${directionText} <b class="inline">${powerText}</b> · ${voltageText}</div>${advice.side}`
+      : `<div class="label">${directionText}</div><div class="value">${powerText}</div><div class="label">${voltageText}</div>`;
     return `
       <section class="column site">
-        <div class="top"><div class="name">${escapeHtml(ems ? t.batteryEms : t.battery)}</div></div>
+        <div class="top"><div class="name">${escapeHtml(advice ? t.batteryEms : t.battery)}</div></div>
         <div class="site-body">
           <div class="site-art">${batteryScene(soc, direction)}</div>
           <div class="site-data">
             <div class="big-power">${soc === null ? "--" : Math.round(soc)}<span class="unit">%</span></div>
-            <div class="label">${escapeHtml(directionText)}</div>
-            <div class="value">${escapeHtml(this._powerText(essWatts === null ? null : Math.abs(essWatts)))}</div>
-            <div class="label">${voltage === null ? "--" : voltage.toFixed(0)} V</div>
+            ${batteryValues}
           </div>
         </div>
-        ${ems}
+        ${advice ? advice.plan : ""}
       </section>`;
   }
 
-  /* hems_agent's EV charging advice: the level now with its reasons, the levels
-   * of the next 24 hours and the next recommended charging window. */
-  _emsSection(keys) {
+  /* hems_agent's EV charging advice, or null when the site has none: `side` is the
+   * level now with its reasons and the next recommended charging window, `plan`
+   * the levels of the next 24 hours as a strip. */
+  _evAdvice(keys) {
     const t = this._t;
     const advice = this._state(keys.ev_charge_advice);
-    if (!advice || ["unknown", "unavailable"].includes(advice.state)) return "";
+    if (!advice || ["unknown", "unavailable"].includes(advice.state)) return null;
     const attrs = advice.attributes || {};
     const level = Number.isInteger(attrs.level) ? attrs.level : null;
     const reasons = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
+    const chargeWindow = this._window(keys);
+    const windowText = chargeWindow.start === "--:--"
+      ? escapeHtml(t.noWindow)
+      : chargeWindow.start === t.now
+        ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
+        : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
+    const side = `
+      <div class="ems-side">
+        <div class="label">${escapeHtml(t.evAdvice)}</div>
+        <span class="chip l${level ?? "x"}"><i></i>${escapeHtml(this._format(advice))}</span>
+        ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
+        <div class="ems-window">${windowText}</div>
+      </div>`;
+
     const now = Date.now();
     const end = now + ADVICE_HORIZON_MS;
     const at = (time) => r1(((time - now) / ADVICE_HORIZON_MS) * 100);
@@ -583,7 +604,7 @@ class SolarCubeEvCard extends HTMLElement {
         if (!(to > from)) return "";
         const known = Number.isInteger(run.level) && t.levels[run.level] !== undefined;
         const title = `${this._time(from)}–${this._time(to)}${known ? ` · ${t.levels[run.level]}` : ""}`;
-        return `<span class="slot l${known ? run.level : "x"}" style="left:${at(from)}%;width:${at(to) - at(from)}%" title="${escapeHtml(title)}"></span>`;
+        return `<span class="slot l${known ? run.level : "x"}" style="left:${at(from)}%;width:${r1(at(to) - at(from))}%" title="${escapeHtml(title)}"></span>`;
       })
       .join("");
     // Every 6 hours on the clock, not too close to "now" at the left edge.
@@ -593,24 +614,14 @@ class SolarCubeEvCard extends HTMLElement {
         ticks.push(`<span class="tick" style="left:${at(time)}%">${escapeHtml(this._time(time))}</span>`);
       }
     }
-    const chargeWindow = this._window(keys);
-    const windowText = chargeWindow.start === "--:--"
-      ? escapeHtml(t.noWindow)
-      : chargeWindow.start === t.now
-        ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
-        : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
     const legend = t.levels.map((name, index) => `<span><i class="slot l${index}"></i>${escapeHtml(name)}</span>`).join("");
-    return `
-      <div class="ems">
-        <div class="ems-head">
-          <span class="ems-title">${escapeHtml(t.evAdvice)}</span>
-          <span class="chip l${level ?? "x"}"><i></i>${escapeHtml(this._format(advice))}</span>
-        </div>
-        ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
+    const plan = `
+      <div class="ems-plan">
+        <div class="ems-plan-head"><span class="label">${escapeHtml(t.schedule)}</span><span class="levels">${legend}</span></div>
         <div class="strip">${slots}</div>
         <div class="ticks"><span class="tick first">${escapeHtml(t.now)}</span>${ticks.join("")}</div>
-        <div class="ems-foot"><span>${windowText}</span><span class="levels">${legend}</span></div>
       </div>`;
+    return { side, plan };
   }
 
   /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
@@ -736,9 +747,13 @@ const STYLE = `
   .meter i.pv { background: var(--sc-pv); }
   .meter i.battery { background: var(--sc-ok); }
   .meter i.hot { background: var(--sc-bad); }
-  .ems { border-top: 1px solid var(--divider-color); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-  .ems-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .ems-title { font-weight: 600; font-size: 0.9em; }
+  .inline { color: var(--primary-text-color); font-weight: 600; }
+  .ems-side { border-top: 1px solid var(--divider-color); margin-top: 6px; padding-top: 6px;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .ems-window { font-size: 0.85em; }
+  .ems-window b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ems-plan { border-top: 1px solid var(--divider-color); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+  .ems-plan-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--sc-border);
     font-size: 0.85em; font-weight: 600; white-space: nowrap; background: var(--card-background-color); }
   .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--sc-ok); }
@@ -754,9 +769,7 @@ const STYLE = `
   .ticks { position: relative; height: 1.2em; font-size: 0.72em; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .tick { position: absolute; top: 0; transform: translateX(-50%); }
   .tick.first { left: 0; transform: none; }
-  .ems-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.85em; }
-  .ems-foot b { font-variant-numeric: tabular-nums; }
-  .levels { display: flex; gap: 8px; font-size: 0.85em; color: var(--secondary-text-color); }
+  .levels { display: flex; gap: 8px; font-size: 0.75em; color: var(--secondary-text-color); }
   .levels span { display: inline-flex; align-items: center; gap: 3px; }
   .levels i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; }
   .levels i.l0 { background: var(--sc-face-3); }
