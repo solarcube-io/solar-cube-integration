@@ -40,10 +40,10 @@ const TEXTS = {
     ems: "EMS",
     noAdvice: "The plan has no EV charging advice for this site.",
     evAdvice: "EV charging advice",
-    schedule: "Schedule, 24 h",
-    chargeNowUntil: "Charge now, until",
-    nextWindow: "Next charging window",
-    noWindow: "No charging window in the next 24 h",
+    schedule: "Planned EV charging",
+    chargeNowUntil: "Full power now, until",
+    nextWindow: "Next full-power charging window",
+    noWindow: "No full-power charging window in the next 24 h",
     levels: ["no", "rather not", "rather yes", "yes"],
     reasons: {
       pv_surplus: "PV surplus",
@@ -89,10 +89,10 @@ const TEXTS = {
     ems: "EMS",
     noAdvice: "Plan nie zawiera rekomendacji ładowania EV dla tej instalacji.",
     evAdvice: "Rekomendacja ładowania EV",
-    schedule: "Harmonogram 24 h",
-    chargeNowUntil: "Ładuj teraz, do",
-    nextWindow: "Następne okno ładowania",
-    noWindow: "Brak okna ładowania w ciągu 24 h",
+    schedule: "Plan ładowania EV",
+    chargeNowUntil: "Pełna moc teraz, do",
+    nextWindow: "Następne okno ładowania z pełną mocą",
+    noWindow: "Brak okna ładowania z pełną mocą w ciągu 24 h",
     levels: ["nie", "raczej nie", "raczej tak", "tak"],
     reasons: {
       pv_surplus: "nadwyżka PV",
@@ -114,6 +114,9 @@ const TEXTS = {
 
 // A recommended charging run starts at this advice level (see load_advice.py).
 const RECOMMENDED_LEVEL = 2;
+// "Certainly yes": the charging the plan schedules, at full power. hems_agent sizes
+// it to the car's typical daily energy less what the car plugged in has taken.
+const FULL_POWER_LEVEL = 3;
 const PHASE_KEYS = ["grid_active_power_l1", "grid_active_power_l2", "grid_active_power_l3"];
 const NOMINAL_VOLTAGE = 230;
 // Below this a flow is shown as standing still.
@@ -121,8 +124,9 @@ const FLOW_THRESHOLD_W = 30;
 // Animations restart whenever the card re-renders; every one of them repeats
 // within this period, so a delay taken from the clock keeps them running smoothly.
 const ANIMATION_PERIOD_MS = 1600;
-// The advice strip shows this far ahead (the sensor's "upcoming" reaches 24 h).
-const ADVICE_HORIZON_MS = 24 * 3600 * 1000;
+// The EMS card shows the planned EV advice at these hours from now (the sensor's
+// "upcoming" reaches 24 h).
+const SCHEDULE_POINTS_H = [0, 3, 6, 12];
 const HOUR_MS = 3600 * 1000;
 
 function num(stateObj) {
@@ -430,17 +434,17 @@ class SolarCubeEvCard extends HTMLElement {
     return date.toLocaleTimeString(this._hass?.locale?.language || undefined, { hour: "2-digit", minute: "2-digit" });
   }
 
-  /* Next recommended charging window from the plan's EV advice. */
+  /* The next full-power charging window from the plan's EV advice. */
   _window(keys) {
     const advice = this._state(keys.ev_charge_advice);
-    const runs = advice?.attributes?.upcoming || [];
+    const attrs = advice?.attributes || {};
     const now = Date.now();
-    const run = runs.find((r) => r.level !== null && r.level >= RECOMMENDED_LEVEL && Date.parse(r.end) > now);
+    const run = (attrs.upcoming || []).find((r) => r.level === FULL_POWER_LEVEL && Date.parse(r.end) > now);
     if (!run) return { start: "--:--", stop: "--:--", running: false };
     const running = Date.parse(run.start) <= now;
-    // A period in progress starts when the plan began to recommend it (older
-    // integrations do not say: "now").
-    const since = running ? advice.attributes.recommended_since : null;
+    // A window in progress began when the plan's level did (older integrations do
+    // not say: "now").
+    const since = running && attrs.level === FULL_POWER_LEVEL ? attrs.level_since : null;
     return {
       start: running ? (since ? this._time(since) : this._t.now) : this._time(run.start),
       stop: this._time(run.end),
@@ -586,16 +590,18 @@ class SolarCubeEvCard extends HTMLElement {
   /* Level of the advice at the start of each of the next `hours` hours (null where unknown). */
   _levelsAhead(upcoming, hours) {
     const now = Date.now();
-    return Array.from({ length: hours }, (_, index) => {
-      const time = now + index * HOUR_MS;
-      const run = upcoming.find((r) => Date.parse(r.start) <= time && time < Date.parse(r.end));
-      return run && Number.isInteger(run.level) && run.level >= 0 && run.level <= 3 ? run.level : null;
-    });
+    return Array.from({ length: hours }, (_, index) => this._levelAt(upcoming, now + index * HOUR_MS));
+  }
+
+  /* The planned level at a time (null where the plan has none). */
+  _levelAt(upcoming, time) {
+    const run = upcoming.find((r) => Date.parse(r.start) <= time && time < Date.parse(r.end));
+    return run && Number.isInteger(run.level) && run.level >= 0 && run.level <= 3 ? run.level : null;
   }
 
   /* hems_agent's EV charging advice: the level now with its reasons and the next
-   * recommended charging window beside the Solar Cube, the levels of the next
-   * 24 hours as a strip across the card. */
+   * recommended charging window beside the Solar Cube, and below what the plan
+   * advises now and in 3, 6 and 12 hours. */
   _emsCard(keys) {
     const t = this._t;
     const advice = this._state(keys.ev_charge_advice);
@@ -623,26 +629,18 @@ class SolarCubeEvCard extends HTMLElement {
         : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
 
     const now = Date.now();
-    const end = now + ADVICE_HORIZON_MS;
-    const at = (time) => r1(((time - now) / ADVICE_HORIZON_MS) * 100);
-    const slots = upcoming
-      .map((run) => {
-        const from = Math.max(Date.parse(run.start), now);
-        const to = Math.min(Date.parse(run.end), end);
-        if (!(to > from)) return "";
-        const named = Number.isInteger(run.level) && t.levels[run.level] !== undefined;
-        const title = `${this._time(from)}–${this._time(to)}${named ? ` · ${t.levels[run.level]}` : ""}`;
-        return `<span class="slot l${named ? run.level : "x"}" style="left:${at(from)}%;width:${r1(at(to) - at(from))}%" title="${escapeHtml(title)}"></span>`;
-      })
-      .join("");
-    // Every 6 hours on the clock, not too close to "now" at the left edge.
-    const ticks = [];
-    for (let time = Math.ceil(now / HOUR_MS) * HOUR_MS; time < end; time += HOUR_MS) {
-      if (new Date(time).getHours() % 6 === 0 && at(time) > 12 && at(time) < 94) {
-        ticks.push(`<span class="tick" style="left:${at(time)}%">${escapeHtml(this._time(time))}</span>`);
-      }
-    }
-    const legend = t.levels.map((name, index) => `<span><i class="slot l${index}"></i>${escapeHtml(name)}</span>`).join("");
+    const points = SCHEDULE_POINTS_H.map((hours) => {
+      const time = now + hours * HOUR_MS;
+      const value = this._levelAt(upcoming, time);
+      const name = value === null ? "—" : t.levels[value];
+      const when = hours === 0 ? t.now : `+${hours} h`;
+      return `
+        <div class="point l${value ?? "x"}">
+          <i></i>
+          <span class="point-when">${escapeHtml(when)}${hours === 0 ? "" : ` <span class="point-time">${escapeHtml(this._time(time))}</span>`}</span>
+          <span class="point-level">${escapeHtml(name)}</span>
+        </div>`;
+    }).join("");
     return `
       <section class="column site">
         <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
@@ -656,9 +654,8 @@ class SolarCubeEvCard extends HTMLElement {
           </div>
         </div>
         <div class="ems-plan">
-          <div class="ems-plan-head"><span class="label">${escapeHtml(t.schedule)}</span><span class="levels">${legend}</span></div>
-          <div class="strip">${slots}</div>
-          <div class="ticks"><span class="tick first">${escapeHtml(t.now)}</span>${ticks.join("")}</div>
+          <div class="label">${escapeHtml(t.schedule)}</div>
+          <div class="points">${points}</div>
         </div>
       </section>`;
   }
@@ -795,20 +792,16 @@ const STYLE = `
   .ems-window { font-size: 0.85em; }
   .ems-window b { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ems-plan { border-top: 1px solid var(--divider-color); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
-  .ems-plan-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .strip { position: relative; height: 12px; border-radius: 6px; background: var(--sc-face-3); overflow: hidden; }
-  .strip .slot { position: absolute; top: 0; bottom: 0; box-shadow: inset -2px 0 0 var(--sc-tile, transparent); }
-  .slot { background: var(--sc-ok); }
-  .slot.l0, .slot.lx { background: transparent; }
-  .slot.l1 { opacity: 0.35; }
-  .slot.l2 { opacity: 0.7; }
-  .ticks { position: relative; height: 1.2em; font-size: 0.72em; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
-  .tick { position: absolute; top: 0; transform: translateX(-50%); }
-  .tick.first { left: 0; transform: none; }
-  .levels { display: flex; gap: 8px; font-size: 0.75em; color: var(--secondary-text-color); }
-  .levels span { display: inline-flex; align-items: center; gap: 3px; }
-  .levels i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; }
-  .levels i.l0 { background: var(--sc-face-3); }
+  .points { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .point { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .point i { display: block; height: 6px; border-radius: 3px; background: var(--sc-ok); }
+  .point.l0 i, .point.lx i { background: var(--sc-face-3); }
+  .point.l1 i { opacity: 0.35; }
+  .point.l2 i { opacity: 0.7; }
+  .point-when { font-size: 0.75em; color: var(--secondary-text-color); white-space: nowrap; }
+  .point-time { opacity: 0.8; }
+  .point-level { font-size: 0.85em; font-weight: 600; }
+  .point.l0 .point-level, .point.lx .point-level { color: var(--secondary-text-color); font-weight: 400; }
 
   .illu { display: block; overflow: visible; filter: var(--sc-glow); }
   .illu .face { fill: var(--sc-face); stroke: var(--sc-line); stroke-width: 1.1; stroke-linejoin: round; }

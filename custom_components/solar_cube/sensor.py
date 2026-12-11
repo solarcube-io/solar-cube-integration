@@ -37,8 +37,8 @@ from .load_advice import (
     async_add_load_advice_entities,
     current_slot,
     decode_reasons,
+    level_since,
     next_change,
-    recommended_since,
     slot_level,
     upcoming,
 )
@@ -476,14 +476,14 @@ class SolarCubeLoadAdviceSensor(SolarCubeLoadAdviceEntity, SensorEntity):
         now = dt_util.now()
         slot = current_slot(self._slots, now) or {}
         change = next_change(self._slots, now, slot_level)
-        since = recommended_since(self._slots, now)
+        since = level_since(self._slots, now)
         return {
             "level": slot_level(slot),
             "reasons": decode_reasons(slot.get("reason")),
             "next_change": change["start"].isoformat() if change else None,
             "next_level": slot_level(change),
             "upcoming": upcoming(self._slots, now),
-            "recommended_since": since.isoformat() if since else None,
+            "level_since": since.isoformat() if since else None,
             ATTR_KEY: f"{self._load}_advice",
         }
 

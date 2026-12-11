@@ -350,7 +350,7 @@ class SolarCubeApi:
         Each slot is ``{"start", "level", "reason", "cost"}`` with ``start`` a
         local datetime; a field without a point stays None. The range starts
         12 hours back: the slot in progress is included, and so is the start of a
-        recommended period already under way (``recommended_since``). A load is listed only
+        level already under way (``level_since``). A load is listed only
         when it has at least one level, so a site without flexible loads gets an
         empty dict.
         """
