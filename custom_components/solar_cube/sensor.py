@@ -1,6 +1,7 @@
 """Sensor platform for Solar Cube."""
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -36,7 +37,7 @@ from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.typing import DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
@@ -554,17 +555,36 @@ class SolarCubePeriodMeterSensor(
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if (last := await self.async_get_last_state()) is None:
-            self._recalculate()
-            return
+        # The extra data is stored from the entity itself, so it survives a
+        # restart while the entity is unavailable (an InfluxDB timeout): the
+        # stored state then has no attributes, and the period restarted from
+        # zero. The attributes are only read after an upgrade from 0.4.0 or
+        # older, which stored nothing else.
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            restored: dict[str, Any] = extra.as_dict()
+        elif (last := await self.async_get_last_state()) is not None:
+            restored = {
+                key.removeprefix("_"): value
+                for key, value in (last.attributes or {}).items()
+            }
+        else:
+            restored = {}
 
-        attrs = last.attributes or {}
-        self._baseline = _as_float(attrs.get("_baseline"))
-        self._last_total = _as_float(attrs.get("_last_total"))
-        self._carried = _as_float(attrs.get("_carried")) or 0.0
-        period_key = attrs.get("_period_key")
+        self._baseline = _as_float(restored.get("baseline"))
+        self._last_total = _as_float(restored.get("last_total"))
+        self._carried = _as_float(restored.get("carried")) or 0.0
+        period_key = restored.get("period_key")
         self._period_key = period_key if isinstance(period_key, str) else None
         self._recalculate()
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        return _PeriodMeterStoredData(
+            period_key=self._period_key,
+            baseline=self._baseline,
+            last_total=self._last_total,
+            carried=self._carried,
+        )
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -640,6 +660,19 @@ class SolarCubePeriodMeterSensor(
     @property
     def native_value(self) -> float | None:
         return self._value
+
+
+@dataclass
+class _PeriodMeterStoredData(ExtraStoredData):
+    """What a period meter needs to carry on in the same period after a restart."""
+
+    period_key: str | None
+    baseline: float | None
+    last_total: float | None
+    carried: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 def _as_float(value: Any) -> float | None:

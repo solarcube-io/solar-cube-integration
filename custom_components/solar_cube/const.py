@@ -55,6 +55,11 @@ OPT_ORPHAN_CLEANUP_DONE: Final = "_orphan_cleanup_done"
 # edited theirs (must not be overwritten without being asked).
 OPT_SEEDED_DASHBOARDS: Final = "_seeded_dashboards"
 
+# Fingerprint of the card installer (tools/) that last ran successfully. A new
+# release that pins other card versions changes it, so the cards are installed
+# again without the user having to ask for it.
+OPT_FRONTEND_DEPS_REVISION: Final = "_frontend_deps_revision"
+
 # One-shot: overwrite the shipped dashboards, the Energy dashboard and the
 # shipped automations, discarding local edits to them.
 CONF_REAPPLY_DASHBOARDS: Final = "reapply_dashboards"
@@ -67,6 +72,7 @@ INTERNAL_OPTION_KEYS: Final = frozenset(
         OPT_STORAGE_DASHBOARDS_IMPORTED,
         OPT_ORPHAN_CLEANUP_DONE,
         OPT_SEEDED_DASHBOARDS,
+        OPT_FRONTEND_DEPS_REVISION,
     }
 )
 

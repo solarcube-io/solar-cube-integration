@@ -48,6 +48,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
 - **What happens:** the integration downloads a set of third-party Lovelace resources (JavaScript modules) into `/config/www/solar_cube` and registers them in Home Assistant's Lovelace resource storage under `/local/solar_cube/`. Those modules then run in every browser that opens your dashboards.
 - **Why this matters:** these are external projects maintained by third parties, fetched over the network at setup time. Every download is version-pinned — review the list below. The installer also writes directly to `/config/.storage/lovelace_resources`, which is not a public Home Assistant API; a timestamped backup is kept next to it.
 - **Retries:** if the download fails (no network, GitHub rate limit) the integration leaves the option enabled, raises a notification, and tries again on the next restart rather than leaving the dashboards permanently broken.
+- **Updates:** when a release pins other card versions, the cards are installed again on the first start after the update, without ticking the option, as long as the dashboard resources load them from `/local/solar_cube/` (cards you manage through HACS are left alone).
 - **Resources & versions downloaded:**
 
   | Repository | Pinned version |
@@ -57,15 +58,15 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | rejuvenate/lovelace-horizon-card | v1.4.0 |
   | totaldebug/atomic-calendar-revive | v10.2.0 |
   | mlamberts78/weather-chart-card | V2.4.11 |
-  | flixlix/energy-flow-card-plus | v0.1.2.1 |
+  | flixlix/energy-flow-card-plus | v0.5.1 |
   | SpangleLabs/history-explorer-card | v1.0.54 |
   | hulkhaugen/hass-bha-icons | commit `1868659` (upstream publishes no tags) |
   | MrBartusek/MeteoalarmCard | v2.7.2 |
-  | flixlix/energy-period-selector-plus | v0.2.3 |
-  | zeronounours/lovelace-energy-entity-row | v1.2.0 |
+  | flixlix/energy-period-selector-plus | v0.3.2 |
+  | zeronounours/lovelace-energy-entity-row | v1.2.1 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.4.0`.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.4.1`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
