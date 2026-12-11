@@ -52,7 +52,7 @@ const TEXTS = {
       peak_price: "peak price",
       battery_would_cover: "the home battery would cover it",
       // Bit 32 is "not needed"; the integration names it after the heat pump.
-      no_heating_demand: "charging for this day is covered in other hours",
+      no_heating_demand: "charging for this day is planned in other hours",
       comfort: "comfort",
       fallback_prices: "fallback prices",
       battery_export: "the battery exports to the grid",
@@ -101,7 +101,7 @@ const TEXTS = {
       peak_price: "wysoka cena",
       battery_would_cover: "pokryłaby to bateria domowa",
       // Bit 32 to "niepotrzebne"; integracja nazywa go od pompy ciepła.
-      no_heating_demand: "ładowanie w tej dobie zapewnione w innych godzinach",
+      no_heating_demand: "ładowanie w tej dobie zaplanowane w innych godzinach",
       comfort: "komfort",
       fallback_prices: "ceny zastępcze",
       battery_export: "bateria oddaje do sieci",
