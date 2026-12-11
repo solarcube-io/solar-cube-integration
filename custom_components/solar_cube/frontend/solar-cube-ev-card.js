@@ -1,12 +1,12 @@
 /*
  * Solar Cube EV card.
  *
- * Shows the site's EV chargers side by side (up to `max_chargers`, default 3)
- * and, next to them, the grid connection per phase and the battery. It finds
- * the chargers itself through the attributes the Solar Cube integration puts
- * on their entities (solar_cube_charger / solar_cube_role), and the site values
- * through solar_cube_key, so renamed entity ids do not matter and a charger
- * added later shows up without editing the dashboard.
+ * A fixed top row with the grid connection, the battery and the house load, and
+ * below it the site's EV chargers side by side (up to `max_chargers`, default 3).
+ * It finds the chargers itself through the attributes the Solar Cube integration
+ * puts on their entities (solar_cube_charger / solar_cube_role), and the site
+ * values through solar_cube_key, so renamed entity ids do not matter and a
+ * charger added later shows up without editing the dashboard.
  *
  * Plain custom element, no build step and no third-party code.
  */
@@ -16,7 +16,6 @@ const TEXTS = {
     charger: "Charger",
     noChargers: "No EV chargers found. The panel shows the OpenEMS chargers (evcs0, evcs1, ...) once they report.",
     vehicleConnected: "Vehicle connected",
-    noVehicle: "No vehicle",
     sessionEnergy: "Energy added last session",
     mode: "Charge mode",
     smart: "Solar Cube smart charging",
@@ -27,7 +26,6 @@ const TEXTS = {
     total: "Total",
     limit: "Limit",
     problem: "Problem",
-    grid: "Grid",
     battery: "Battery",
     gridTitle: "Grid connection",
     home: "House load",
@@ -41,12 +39,12 @@ const TEXTS = {
     exporting: "export",
     charging: "charging",
     discharging: "discharging",
+    idle: "idle",
   },
   pl: {
     charger: "Ładowarka",
     noChargers: "Nie znaleziono ładowarek. Panel pokaże ładowarki z OpenEMS (evcs0, evcs1, ...), gdy zaczną przesyłać dane.",
     vehicleConnected: "Pojazd podłączony",
-    noVehicle: "Brak pojazdu",
     sessionEnergy: "Energia ostatniej sesji",
     mode: "Tryb ładowania",
     smart: "Inteligentne ładowanie Solar Cube",
@@ -57,7 +55,6 @@ const TEXTS = {
     total: "Łącznie",
     limit: "Limit",
     problem: "Problem",
-    grid: "Sieć",
     battery: "Bateria",
     gridTitle: "Przyłącze",
     home: "Obciążenie domu",
@@ -71,6 +68,7 @@ const TEXTS = {
     exporting: "oddawanie",
     charging: "ładowanie",
     discharging: "rozładowanie",
+    idle: "postój",
   },
 };
 
@@ -78,6 +76,11 @@ const TEXTS = {
 const RECOMMENDED_LEVEL = 2;
 const PHASE_KEYS = ["grid_active_power_l1", "grid_active_power_l2", "grid_active_power_l3"];
 const NOMINAL_VOLTAGE = 230;
+// Below this a flow is shown as standing still.
+const FLOW_THRESHOLD_W = 30;
+// Animations restart whenever the card re-renders; every one of them repeats
+// within this period, so a delay taken from the clock keeps them running smoothly.
+const ANIMATION_PERIOD_MS = 1600;
 
 function num(stateObj) {
   if (!stateObj) return null;
@@ -87,6 +90,193 @@ function num(stateObj) {
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/* ---- Illustrations ------------------------------------------------------
+ * Line art in one oblique projection (depth goes up and to the right), with
+ * translucent faces, every object standing on the same round floor. Colours
+ * come from the --sc-* variables the card sets for the light or dark theme. */
+
+const DEPTH = [10, -6];
+const r1 = (value) => Math.round(value * 10) / 10;
+const pts = (list) => list.map(([x, y]) => `${r1(x)},${r1(y)}`).join(" ");
+const clamp01 = (value) => Math.max(0, Math.min(1, value));
+
+/* A box seen from the front: front face, top face and right side face. */
+function prism(x, y, w, h, cls = "", depth = 1) {
+  const dx = DEPTH[0] * depth;
+  const dy = DEPTH[1] * depth;
+  const top = pts([[x, y], [x + dx, y + dy], [x + w + dx, y + dy], [x + w, y]]);
+  const side = pts([[x + w, y], [x + w + dx, y + dy], [x + w + dx, y + h + dy], [x + w, y + h]]);
+  return `<g class="prism ${cls}"><polygon class="face top" points="${top}"/><polygon class="face side" points="${side}"/><rect class="face front" x="${x}" y="${y}" width="${w}" height="${h}"/></g>`;
+}
+
+function floor(cx, cy, rx, ry) {
+  const spokes = [];
+  for (let deg = 0; deg < 360; deg += 30) {
+    const rad = (deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    spokes.push(`<line x1="${r1(cx + rx * 0.38 * c)}" y1="${r1(cy + ry * 0.38 * s)}" x2="${r1(cx + rx * c)}" y2="${r1(cy + ry * s)}"/>`);
+  }
+  return `<g class="floor">
+    <ellipse class="disc" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>
+    <ellipse class="ring" cx="${cx}" cy="${cy}" rx="${r1(rx * 0.7)}" ry="${r1(ry * 0.7)}"/>
+    <ellipse class="ring" cx="${cx}" cy="${cy}" rx="${r1(rx * 0.38)}" ry="${r1(ry * 0.38)}"/>
+    ${spokes.join("")}
+  </g>`;
+}
+
+/* Moving dashes along a path; `reverse` runs them from its end to its start. */
+function flow(d, cls, reverse = false) {
+  return `<path class="flow ${cls}${reverse ? " reverse" : ""}" d="${d}"/>`;
+}
+
+/* An electric car seen from the side, nose to the left, with its far side
+ * offset by the depth so it matches the boxes. */
+function carSvg() {
+  const body =
+    "M 97 120 L 95 110 Q 96 103 105 101 L 132 96 Q 146 82 160 81 L 186 81 Q 203 83 214 95 L 222 100 Q 225 108 223 116 L 221 120 " +
+    "L 206 120 A 12 12 0 0 0 182 120 L 136 120 A 12 12 0 0 0 112 120 Z";
+  const edges = [[95, 110], [160, 81], [186, 81], [223, 116]]
+    .map(([x, y]) => `<line x1="${x}" y1="${y}" x2="${x + DEPTH[0]}" y2="${y + DEPTH[1]}"/>`)
+    .join("");
+  return `<g class="car">
+    <path class="far" d="${body}" transform="translate(${DEPTH[0]} ${DEPTH[1]})"/>
+    <g class="edge">${edges}</g>
+    <path class="shell" d="${body}"/>
+    <path class="glass" d="M 136 95 Q 147 85 158 84 L 184 84 Q 198 86 207 94 Z"/>
+    <line class="edge" x1="170" y1="84" x2="170" y2="95"/>
+    <line class="edge" x1="170" y1="97" x2="170" y2="116"/>
+    <line class="lamp" x1="97" y1="105" x2="105" y2="103"/>
+    <circle class="wheel" cx="124" cy="120" r="9"/><circle class="hub" cx="124" cy="120" r="3.5"/>
+    <circle class="wheel" cx="194" cy="120" r="9"/><circle class="hub" cx="194" cy="120" r="3.5"/>
+  </g>`;
+}
+
+/* A charging station on its floor; a car on the bay when a vehicle is plugged
+ * in, an empty marked bay otherwise. `tone` colours its light bar and socket. */
+function chargerScene(tone, connected) {
+  // The cable leaves the socket: to the car's charge port, or hanging down with the plug docked.
+  const cable = connected ? "M 52 80 C 54 128, 100 130, 113 104" : "M 52 80 C 50 104, 66 118, 74 110";
+  const glyphs = {
+    charging: `<polygon class="glyph" points="53,31 45,41 50,41 48,48 56,37 51,37"/>`,
+    error: `<line class="glyph-line" x1="51" y1="32" x2="51" y2="42"/><circle class="glyph" cx="51" cy="46" r="1.3"/>`,
+  };
+  const screen = glyphs[tone] ||
+    `<line class="glyph-line" x1="45" y1="36" x2="57" y2="36"/><line class="glyph-line" x1="45" y1="41" x2="54" y2="41"/>`;
+  const bay = connected
+    ? carSvg()
+    : `<polygon class="bay" points="${pts([[104, 138], [212, 138], [222, 128], [114, 128]])}"/>`;
+  return `<svg class="illu scene ${tone}" viewBox="0 0 240 150" aria-hidden="true">
+    ${floor(120, 131, 114, 15)}
+    ${bay}
+    ${prism(32, 122, 40, 4, "base")}
+    ${prism(36, 22, 32, 100)}
+    ${prism(32, 16, 40, 6, "cap")}
+    <rect class="screen" x="41" y="28" width="22" height="23" rx="2"/>
+    ${screen}
+    <rect class="led${tone === "charging" ? " pulse" : ""}" x="41" y="55" width="22" height="2.6" rx="1.3"/>
+    <circle class="socket" cx="52" cy="73" r="7"/>
+    <circle class="pin" cx="49" cy="71" r="1.2"/><circle class="pin" cx="55" cy="71" r="1.2"/><circle class="pin" cx="52" cy="76" r="1.2"/>
+    <line class="edge" x1="44" y1="104" x2="60" y2="104"/><line class="edge" x1="44" y1="108" x2="60" y2="108"/>
+    <path class="cable" d="${cable}"/>
+    ${tone === "charging" && connected ? flow(cable, "charge") : ""}
+    ${connected ? `<circle class="plug" cx="113" cy="104" r="2.4"/>` : `<circle class="plug docked" cx="52" cy="73" r="4"/>`}
+  </svg>`;
+}
+
+/* A lattice pylon whose three conductors (L1, L2, L3) leave to the right; each
+ * carries moving dashes while its phase takes (or feeds) power. */
+function pylonScene(phases) {
+  const legs = "M 42 126 L 53 70 L 46 44 M 78 126 L 67 70 L 74 44";
+  const bracing =
+    "M 53 70 L 67 70 M 47.5 98 L 72.5 98 M 53 70 L 72.5 98 M 67 70 L 47.5 98 M 47.5 98 L 78 126 M 72.5 98 L 42 126 M 50.3 60 L 69.7 60";
+  const truss = "M 16 38 L 104 38 M 22 44 L 98 44 M 16 38 L 22 44 M 104 38 L 98 44 " +
+    [28, 40, 52, 64, 76, 88].map((x) => `M ${x - 6} 44 L ${x} 38 L ${x + 6} 44`).join(" ");
+  const tips = [22, 60, 98];
+  const wires = phases.map((phase, index) => {
+    const x = tips[index];
+    const endY = 66 + index * 7;
+    const d = `M ${x} 54 Q ${r1((x + 150) / 2)} ${endY + 14} 152 ${endY}`;
+    const moving = phase.watts !== null && Math.abs(phase.watts) >= FLOW_THRESHOLD_W;
+    return `<path class="wire" d="${d}"/>${moving ? flow(d, `grid${phase.hot ? " hot" : ""}`, phase.watts < 0) : ""}`;
+  });
+  const insulators = tips
+    .map((x) => `<line class="edge" x1="${x}" y1="44" x2="${x}" y2="54"/>` +
+      [47, 49.6, 52.2].map((y) => `<ellipse class="disc-ins" cx="${x}" cy="${y}" rx="2.6" ry="0.9"/>`).join(""))
+    .join("");
+  return `<svg class="illu" viewBox="6 16 148 130" aria-hidden="true">
+    ${floor(62, 131, 58, 11)}
+    <path class="far" d="${legs} ${bracing}" transform="translate(${DEPTH[0]} ${DEPTH[1]})"/>
+    ${prism(38, 124, 9, 3, "base", 0.6)}${prism(74, 124, 9, 3, "base", 0.6)}
+    <path class="frame" d="${legs}"/>
+    <path class="edge" d="${bracing}"/>
+    <path class="frame" d="M 54 38 L 60 26 L 66 38"/>
+    <path class="edge" d="${truss}"/>
+    ${insulators}
+    ${wires.join("")}
+  </svg>`;
+}
+
+/* A battery with five cells that fill from the bottom with the state of charge. */
+function batteryScene(soc, direction) {
+  const level = soc === null ? "" : soc <= 20 ? "low" : soc <= 40 ? "mid" : "high";
+  const shares = [0, 1, 2, 3, 4].map((index) => (soc === null ? 0 : clamp01((soc - index * 20) / 20)));
+  // While charging, the cell being filled pulses.
+  const filling = direction === "charging" ? shares.findLastIndex((share) => share > 0) : -1;
+  const cells = shares.map((share, index) => {
+    const bottom = 120 - index * 16;
+    const outline = `<rect class="cell" x="54" y="${bottom - 14}" width="34" height="14" rx="1.5"/>`;
+    if (share <= 0) return outline;
+    const height = r1(14 * share);
+    return `${outline}<rect class="cell-fill${index === filling ? " pulse" : ""}" x="54" y="${r1(bottom - height)}" width="34" height="${height}" rx="1.5"/>`;
+  });
+  const bolt = direction === "charging"
+    ? `<polygon class="bolt" points="74,62 63,80 70,80 67,94 79,74 72,74"/>`
+    : "";
+  return `<svg class="illu battery-scene ${level}" viewBox="10 16 128 130" aria-hidden="true">
+    ${floor(74, 131, 58, 11)}
+    ${prism(48, 32, 46, 94)}
+    ${prism(62, 26, 18, 6, "terminal", 0.5)}
+    ${cells.join("")}
+    ${bolt}
+  </svg>`;
+}
+
+/* A house with solar panels on its roof: the panels light up with the PV power
+ * and the windows with the house load. */
+function houseScene(loadShare, pvShare) {
+  const [dx, dy] = [DEPTH[0] * 3, DEPTH[1] * 3];
+  const apex = [52, 50];
+  const eave = [80, 74];
+  const roofPoint = (u, v) => [apex[0] + u * dx + v * (eave[0] - apex[0]), apex[1] + u * dy + v * (eave[1] - apex[1])];
+  const panels = [];
+  for (let col = 0; col < 3; col += 1) {
+    for (let row = 0; row < 2; row += 1) {
+      const u0 = 0.1 + col * 0.28;
+      const v0 = 0.14 + row * 0.38;
+      const corners = [roofPoint(u0, v0), roofPoint(u0 + 0.24, v0), roofPoint(u0 + 0.24, v0 + 0.32), roofPoint(u0, v0 + 0.32)];
+      panels.push(`<polygon class="panel${pvShare > 0 ? " on" : ""}" points="${pts(corners)}"/>`);
+    }
+  }
+  const sidePoint = (s, t) => [80 + s * dx, 74 + s * dy + t * 50];
+  const sideWindow = (s0, s1) => `<polygon class="window" points="${pts([sidePoint(s0, 0.3), sidePoint(s1, 0.3), sidePoint(s1, 0.56), sidePoint(s0, 0.56)])}"/>`;
+  const glow = r1(0.12 + 0.7 * clamp01(loadShare));
+  const pvGlow = r1(0.25 + 0.6 * clamp01(pvShare));
+  return `<svg class="illu house-scene" viewBox="6 16 128 130" aria-hidden="true" style="--sc-window:${glow};--sc-panel:${pvGlow}">
+    ${floor(70, 131, 60, 11)}
+    <polygon class="face top" points="${pts([[24, 74], apex, [apex[0] + dx, apex[1] + dy], [24 + dx, 74 + dy]])}"/>
+    <polygon class="face side" points="${pts([eave, [eave[0] + dx, eave[1] + dy], [eave[0] + dx, 124 + dy], [80, 124]])}"/>
+    <polygon class="face top" points="${pts([apex, [apex[0] + dx, apex[1] + dy], [eave[0] + dx, eave[1] + dy], eave])}"/>
+    ${panels.join("")}
+    <polygon class="face front" points="${pts([[24, 124], [24, 74], apex, eave, [80, 124]])}"/>
+    <rect class="window" x="30" y="84" width="12" height="12" rx="1"/>
+    <rect class="window" x="62" y="84" width="12" height="12" rx="1"/>
+    <rect class="door" x="46" y="100" width="12" height="24" rx="1"/>
+    <circle class="window" cx="52" cy="64" r="4"/>
+    ${sideWindow(0.18, 0.42)}${sideWindow(0.58, 0.82)}
+  </svg>`;
 }
 
 class SolarCubeEvCard extends HTMLElement {
@@ -121,6 +311,12 @@ class SolarCubeEvCard extends HTMLElement {
   get _t() {
     const lang = (this._hass?.locale?.language || this._hass?.language || "en").toLowerCase();
     return lang.startsWith("pl") ? TEXTS.pl : TEXTS.en;
+  }
+
+  get _dark() {
+    const themeDark = this._hass?.themes?.darkMode;
+    if (typeof themeDark === "boolean") return themeDark;
+    return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   }
 
   /* Map of chargers and site keys to entity ids, refreshed when entities come or go. */
@@ -174,6 +370,11 @@ class SolarCubeEvCard extends HTMLElement {
     return { value: Math.round(watts).toString(), unit: "W" };
   }
 
+  _powerText(watts) {
+    const power = this._power(watts);
+    return `${power.value} ${power.unit}`;
+  }
+
   _time(iso) {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return "--:--";
@@ -202,107 +403,89 @@ class SolarCubeEvCard extends HTMLElement {
     const t = this._t;
     const r = charger.roles;
     const status = this._state(r.status);
-    const power = this._power(num(this._state(r.power)));
     const current = num(this._state(r.current));
     const connected = this._state(r.vehicle_connected);
     const problem = this._state(r.problem);
     const session = num(this._state(r.session_energy));
     const total = num(this._state(r.total_energy));
-    const limit = this._power(num(this._state(r.charge_power_limit)));
+    const limit = this._powerText(num(this._state(r.charge_power_limit)));
     const mode = this._state(r.charge_mode);
     const smart = this._state(r.smart_charging);
     const target = smart?.attributes?.charge_power_target;
     const tone = this._chargerTone(status, problem);
+    const plugged = connected ? connected.state === "on" : tone !== "idle";
     // The status already says "no vehicle"; the line below only adds a plugged-in vehicle.
     const connectedText = connected?.state === "on" && status?.state !== "ready" ? t.vehicleConnected : "";
     // The plan's charging window only concerns a charger Solar Cube controls.
-    const times = !smart || smart.state === "not_managed" ? { start: "—", stop: "—" } : chargeWindow;
+    const managed = smart && smart.state !== "not_managed";
+    const times = managed ? chargeWindow : { start: "—", stop: "—" };
+    const targetText = target !== null && target !== undefined && managed
+      ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._powerText(Number(target)))}</span>`
+      : "";
     return `
       <section class="column">
         <div class="top">
-          <div class="name"><ha-icon icon="mdi:ev-station"></ha-icon><span>${escapeHtml(t.charger)} ${charger.number}</span></div>
+          <div class="name">${escapeHtml(t.charger)} ${charger.number}</div>
           <div class="live">
-            <div>${current === null ? "--" : current.toFixed(1)} A <ha-icon icon="mdi:sine-wave"></ha-icon></div>
-            <div>${power.value} ${power.unit} <ha-icon icon="mdi:lightning-bolt"></ha-icon></div>
+            <div>${current === null ? "--" : current.toFixed(1)} A</div>
+            <div class="live-power">${escapeHtml(this._powerText(num(this._state(r.power))))}</div>
           </div>
         </div>
-        <div class="charger ${tone}">${this._chargerSvg()}</div>
+        <div class="art">${chargerScene(tone, plugged)}</div>
         <div class="status ${tone}">${escapeHtml(this._format(status))}</div>
-        <div class="sub">${escapeHtml(connectedText)}${problem?.state === "on" ? ` · <span class="bad">${escapeHtml(t.problem)}</span>` : ""}</div>
+        <div class="sub">${[
+          connectedText ? escapeHtml(connectedText) : "",
+          problem?.state === "on" ? `<span class="bad">${escapeHtml(t.problem)}</span>` : "",
+        ].filter(Boolean).join(" · ")}</div>
         <div class="row split">
           <div><div class="big">${session === null ? "--" : session.toFixed(2)} kWh</div><div class="label">${escapeHtml(t.sessionEnergy)}</div></div>
           <div><div class="big">${escapeHtml(this._format(mode))}</div><div class="label">${escapeHtml(t.mode)}</div></div>
         </div>
         <div class="row smart">
           <ha-icon icon="mdi:brain"></ha-icon>
-          <div><div class="value">${escapeHtml(this._format(smart))}${target !== null && target !== undefined && smart?.state !== "not_managed" ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._power(Number(target)).value)} ${this._power(Number(target)).unit}</span>` : ""}</div>
+          <div><div class="value">${escapeHtml(this._format(smart))}${targetText}</div>
           <div class="label">${escapeHtml(t.smart)}</div></div>
         </div>
         <div class="row time"><ha-icon icon="mdi:timer-play-outline"></ha-icon><span>${escapeHtml(t.start)}</span><span class="clock">${escapeHtml(times.start)}</span></div>
         <div class="row time"><ha-icon icon="mdi:timer-stop-outline"></ha-icon><span>${escapeHtml(t.stop)}</span><span class="clock">${escapeHtml(times.stop)}</span></div>
-        <div class="foot">${escapeHtml(t.total)} ${total === null ? "--" : total.toFixed(1)} kWh · ${escapeHtml(t.limit)} ${limit.value} ${limit.unit}</div>
+        <div class="foot">${escapeHtml(t.total)} ${total === null ? "--" : total.toFixed(1)} kWh · ${escapeHtml(t.limit)} ${escapeHtml(limit)}</div>
       </section>`;
   }
 
-  _chargerSvg() {
-    return `
-      <svg viewBox="0 0 120 150" aria-hidden="true">
-        <rect x="22" y="8" width="76" height="118" rx="18" class="body"/>
-        <rect x="36" y="26" width="48" height="30" rx="6" class="screen"/>
-        <circle cx="60" cy="88" r="17" class="socket"/>
-        <circle cx="53" cy="84" r="3" class="pin"/><circle cx="67" cy="84" r="3" class="pin"/><circle cx="60" cy="95" r="3" class="pin"/>
-        <rect x="40" y="132" width="40" height="8" rx="4" class="stand"/>
-      </svg>`;
-  }
-
-  /* Three arcs, one per phase, filled from the bottom by the share of the phase
-   * limit in use; phase 1 is the outermost (leftmost), as on the meter display. */
-  _phaseArcs(phasePowers, limitAmps) {
-    const radii = [94, 80, 66];
-    const sweep = 110; // degrees, centred on the left
-    const cx = 104;
-    const cy = 100;
-    const point = (deg, radius) => {
-      const rad = (deg * Math.PI) / 180;
-      return [cx + radius * Math.cos(rad), cy - radius * Math.sin(rad)];
-    };
-    const bottom = 180 + sweep / 2;
-    const top = 180 - sweep / 2;
-    const arcs = radii.map((radius, index) => {
-      const watts = phasePowers[index];
-      const amps = watts === null ? null : Math.abs(watts) / NOMINAL_VOLTAGE;
-      const share = amps === null || !limitAmps ? 0 : Math.min(1, amps / limitAmps);
-      const [x0, y0] = point(bottom, radius);
-      const [x1, y1] = point(top, radius);
-      const [xf, yf] = point(bottom - sweep * share, radius);
-      const track = `<path d="M ${x0} ${y0} A ${radius} ${radius} 0 0 1 ${x1} ${y1}" class="arc-track"/>`;
-      const fill = share > 0.005
-        ? `<path d="M ${x0} ${y0} A ${radius} ${radius} 0 0 1 ${xf} ${yf}" class="arc-fill${share > 0.9 ? " hot" : ""}"/>`
-        : "";
-      const label = `<text x="${x0}" y="${y0 + 14}" text-anchor="middle" class="arc-label">${index + 1}</text>`;
-      return track + fill + label;
-    });
-    return `<svg viewBox="0 12 80 186" class="arcs" aria-hidden="true">${arcs.join("")}</svg>`;
+  /* One row of a small table: label, a bar for the share (none when unknown), value. */
+  _meterRow(label, share, cls, value) {
+    const meter = share === null
+      ? "<span></span>"
+      : `<span class="meter"><i class="${cls}" style="width:${r1(clamp01(share) * 100)}%"></i></span>`;
+    return `<span class="row-name">${escapeHtml(label)}</span>${meter}<span class="row-value">${escapeHtml(value)}</span>`;
   }
 
   _gridCard(keys) {
     const t = this._t;
     const grid = num(this._state(keys.grid_active_power));
-    const gridText = this._power(grid);
-    const phasePowers = PHASE_KEYS.map((key) => num(this._state(keys[key])));
+    // The direction is in words below the value.
+    const gridText = this._power(grid === null ? null : Math.abs(grid));
     const limit = num(this._state(keys.ev_phase_limit));
-    const phases = phasePowers
-      .map((watts, index) => `L${index + 1} ${watts === null ? "--" : (Math.abs(watts) / NOMINAL_VOLTAGE).toFixed(1)} A`)
-      .join(" · ");
+    const phases = PHASE_KEYS.map((key) => {
+      const watts = num(this._state(keys[key]));
+      const amps = watts === null ? null : Math.abs(watts) / NOMINAL_VOLTAGE;
+      const share = amps === null || !limit ? null : clamp01(amps / limit);
+      return { watts, amps, share, hot: share !== null && share > 0.9 };
+    });
+    const rows = phases
+      .map((phase, index) => this._meterRow(`L${index + 1}`, phase.share, phase.hot ? "grid hot" : "grid",
+        `${phase.amps === null ? "--" : phase.amps.toFixed(1)} A`))
+      .join("");
+    const direction = grid === null || Math.abs(grid) < FLOW_THRESHOLD_W ? "" : grid > 0 ? t.importing : t.exporting;
     return `
       <section class="column site">
-        <div class="top"><div class="name"><ha-icon icon="mdi:transmission-tower"></ha-icon><span>${escapeHtml(t.gridTitle)}</span></div></div>
-        <div class="grid-block">
-          ${this._phaseArcs(phasePowers, limit)}
-          <div class="grid-value">
+        <div class="top"><div class="name">${escapeHtml(t.gridTitle)}</div></div>
+        <div class="site-body">
+          <div class="site-art">${pylonScene(phases)}</div>
+          <div class="site-data">
             <div class="big-power">${gridText.value}<span class="unit">${gridText.unit}</span></div>
-            <div class="label">${grid === null ? "" : escapeHtml(grid >= 0 ? t.importing : t.exporting)}</div>
-            <div class="label">${escapeHtml(phases)}</div>
+            <div class="label">${escapeHtml(direction)}</div>
+            <div class="rows">${rows}</div>
             <div class="label">${limit === null ? "" : `${escapeHtml(t.limit)} ${limit.toFixed(0)} A ${escapeHtml(t.perPhase)}`}</div>
           </div>
         </div>
@@ -314,22 +497,19 @@ class SolarCubeEvCard extends HTMLElement {
     const soc = num(this._state(keys.ess_soc));
     const voltage = num(this._state(keys.battery_voltage));
     const essWatts = num(this._state(keys.ess_active_power)); // discharge positive
-    const essPower = this._power(essWatts === null ? null : Math.abs(essWatts));
-    const essDirection = essWatts === null || Math.abs(essWatts) < 1 ? "" : `${essWatts > 0 ? t.discharging : t.charging} `;
-    const circumference = 2 * Math.PI * 52;
-    const socShare = soc === null ? 0 : Math.max(0, Math.min(100, soc)) / 100;
+    const moving = essWatts !== null && Math.abs(essWatts) >= FLOW_THRESHOLD_W;
+    const direction = moving ? (essWatts > 0 ? "discharging" : "charging") : null;
+    const directionText = essWatts === null ? "" : moving ? t[direction] : t.idle;
     return `
       <section class="column site">
-        <div class="top"><div class="name"><ha-icon icon="mdi:home-battery-outline"></ha-icon><span>${escapeHtml(t.battery)}</span></div></div>
-        <div class="battery">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <circle cx="60" cy="60" r="52" class="ring-track"/>
-            <circle cx="60" cy="60" r="52" class="ring-fill" stroke-dasharray="${(circumference * socShare).toFixed(1)} ${circumference.toFixed(1)}" transform="rotate(-90 60 60)"/>
-          </svg>
-          <div class="battery-text">
-            <div class="soc">${soc === null ? "--" : Math.round(soc)}<span class="unit">%</span></div>
+        <div class="top"><div class="name">${escapeHtml(t.battery)}</div></div>
+        <div class="site-body">
+          <div class="site-art">${batteryScene(soc, direction)}</div>
+          <div class="site-data">
+            <div class="big-power">${soc === null ? "--" : Math.round(soc)}<span class="unit">%</span></div>
+            <div class="label">${escapeHtml(directionText)}</div>
+            <div class="value">${escapeHtml(this._powerText(essWatts === null ? null : Math.abs(essWatts)))}</div>
             <div class="label">${voltage === null ? "--" : voltage.toFixed(0)} V</div>
-            <div class="label">${escapeHtml(essDirection)}${essPower.value} ${essPower.unit}</div>
           </div>
         </div>
       </section>`;
@@ -344,29 +524,30 @@ class SolarCubeEvCard extends HTMLElement {
     const ess = Math.max(0, num(this._state(keys.ess_active_power)) || 0);
     const grid = Math.max(0, num(this._state(keys.grid_active_power)) || 0);
     const total = pv + ess + grid;
-    const parts = [
+    // Where the load comes from: each source's share of the supply.
+    const rows = [
       ["pv", t.fromPv, pv],
       ["battery", t.fromBattery, ess],
       ["grid", t.fromGrid, grid],
-    ];
-    const bar = total > 0
-      ? parts.filter(([, , watts]) => watts > 0).map(([cls, , watts]) => `<span class="seg ${cls}" style="flex:${watts}"></span>`).join("")
-      : `<span class="seg empty" style="flex:1"></span>`;
-    const legend = parts
-      .map(([cls, label, watts]) => `<div><span class="dot ${cls}"></span>${escapeHtml(label)} <b>${this._power(watts).value} ${this._power(watts).unit}</b></div>`)
+    ]
+      .map(([cls, label, watts]) => this._meterRow(label, total > 0 ? watts / total : 0, cls, this._powerText(watts)))
       .join("");
     const evWatts = chargers.reduce((sum, charger) => sum + (num(this._state(charger.roles.power)) || 0), 0);
     const today = num(this._state(keys.daily_consumption_energy));
+    // Window light by the load (full at 10 kW), panel light by the PV power (full at 5 kW).
+    const art = houseScene((home || 0) / 10000, pv >= FLOW_THRESHOLD_W ? pv / 5000 : 0);
     return `
       <section class="column site">
-        <div class="top"><div class="name"><ha-icon icon="mdi:home-lightning-bolt-outline"></ha-icon><span>${escapeHtml(t.home)}</span></div></div>
-        <div class="home-value">
-          <div class="big-power"><ha-icon icon="mdi:home-outline"></ha-icon>${homeText.value}<span class="unit">${homeText.unit}</span></div>
-          ${evWatts > 0 ? `<div class="label">${escapeHtml(t.chargersNow)} ${this._power(evWatts).value} ${this._power(evWatts).unit}</div>` : ""}
+        <div class="top"><div class="name">${escapeHtml(t.home)}</div></div>
+        <div class="site-body">
+          <div class="site-art">${art}</div>
+          <div class="site-data">
+            <div class="big-power">${homeText.value}<span class="unit">${homeText.unit}</span></div>
+            <div class="label">${evWatts > 0 ? `${escapeHtml(t.chargersNow)} ${escapeHtml(this._powerText(evWatts))}` : ""}</div>
+            <div class="rows">${rows}</div>
+            <div class="label">${escapeHtml(t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
+          </div>
         </div>
-        <div class="bar">${bar}</div>
-        <div class="legend">${legend}</div>
-        <div class="foot">${escapeHtml(t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
       </section>`;
   }
 
@@ -380,36 +561,54 @@ class SolarCubeEvCard extends HTMLElement {
     const columns = chargers.length
       ? chargers.map((charger) => this._chargerColumn(charger, chargeWindow)).join("")
       : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="columns">${site}${columns}</div></ha-card>`;
+    const phase = -((Date.now() % ANIMATION_PERIOD_MS) / 1000);
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
+      <ha-card class="${this._dark ? "dark" : "light"}" style="--sc-phase:${phase.toFixed(3)}s">
+        <div class="columns">${site}${columns}</div>
+      </ha-card>`;
   }
 }
 
+/* Colours per theme, checked for contrast against the tile background
+ * (text 4.5:1, graphics 3:1): light #f8f8f8, dark #1f2526. */
 const STYLE = `
   ha-card { display: block; padding: 12px; background: var(--ha-card-background, var(--card-background-color)); }
+  ha-card.light {
+    --sc-line: #0b6e88; --sc-soft: rgba(11, 110, 136, 0.38); --sc-floor: rgba(11, 110, 136, 0.16);
+    --sc-face: rgba(11, 110, 136, 0.05); --sc-face-2: rgba(11, 110, 136, 0.11); --sc-face-3: rgba(11, 110, 136, 0.18);
+    --sc-ok: #2e7d32; --sc-info: #1565c0; --sc-warn: #b45309; --sc-bad: #c62828; --sc-pv: #a87900; --sc-grid: #2f62c9;
+    --sc-tile: color-mix(in srgb, var(--primary-text-color, #212121) 3%, var(--card-background-color, #fff));
+    --sc-border: rgba(11, 110, 136, 0.16); --sc-glow: none;
+  }
+  ha-card.dark {
+    --sc-line: #5fd3ec; --sc-soft: rgba(95, 211, 236, 0.4); --sc-floor: rgba(95, 211, 236, 0.18);
+    --sc-face: rgba(95, 211, 236, 0.06); --sc-face-2: rgba(95, 211, 236, 0.12); --sc-face-3: rgba(95, 211, 236, 0.2);
+    --sc-ok: #5cc461; --sc-info: #5aa9f5; --sc-warn: #f5a524; --sc-bad: #ff6b5e; --sc-pv: #f2c94c; --sc-grid: #6c9cf0;
+    --sc-tile: color-mix(in srgb, #5fd3ec 5%, var(--card-background-color, #1c1c1c));
+    --sc-border: rgba(95, 211, 236, 0.2); --sc-glow: drop-shadow(0 0 2.5px rgba(95, 211, 236, 0.45));
+  }
   .columns { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   @media (max-width: 900px) { .columns { grid-template-columns: 1fr; } }
   .wide { grid-column: 1 / -1; }
-  .column { border-radius: 14px; padding: 14px; background: var(--secondary-background-color); color: var(--primary-text-color); display: flex; flex-direction: column; gap: 10px; }
+  .column {
+    border-radius: 14px; padding: 14px; color: var(--primary-text-color); display: flex; flex-direction: column; gap: 10px;
+    background: var(--secondary-background-color); background: var(--sc-tile); border: 1px solid var(--sc-border);
+  }
+  .dark .column { background-image: radial-gradient(120% 55% at 50% 0%, rgba(95, 211, 236, 0.07), transparent 70%); }
   .column.empty { color: var(--secondary-text-color); justify-content: center; text-align: center; min-height: 200px; }
   .top { display: flex; justify-content: space-between; align-items: flex-start; }
-  .name { display: flex; align-items: center; gap: 6px; font-weight: 600; }
-  .live { text-align: right; font-size: 0.95em; line-height: 1.6; }
-  .live ha-icon, .name ha-icon, .row ha-icon { --mdc-icon-size: 18px; }
-  .charger { display: flex; justify-content: center; }
-  .charger svg { width: 110px; height: 135px; }
-  .charger .body { fill: #2b2d31; stroke: var(--divider-color); stroke-width: 2; }
-  .charger .screen { fill: #0c1a24; }
-  .charger .socket { fill: #18191c; stroke-width: 4; stroke: var(--disabled-text-color); }
-  .charger .pin { fill: #555; }
-  .charger .stand { fill: #3a3c41; }
-  .charger.charging .socket { stroke: var(--success-color, #43a047); }
-  .charger.connected .socket { stroke: var(--info-color, #039be5); }
-  .charger.error .socket { stroke: var(--error-color, #db4437); }
+  .name { font-weight: 600; letter-spacing: 0.02em; }
+  .live { text-align: right; font-size: 0.95em; line-height: 1.5; font-variant-numeric: tabular-nums; }
+  .live-power { font-weight: 600; }
+  .row ha-icon { --mdc-icon-size: 18px; color: var(--sc-line); }
+  .art { display: flex; justify-content: center; }
+  .art svg { width: 100%; max-width: 330px; height: auto; }
   .status { text-align: center; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.15em; }
-  .status.charging { color: var(--success-color, #43a047); }
-  .status.error { color: var(--error-color, #db4437); }
+  .status.charging { color: var(--sc-ok); }
+  .status.connected { color: var(--sc-info); }
+  .status.error { color: var(--sc-bad); }
   .sub { text-align: center; color: var(--secondary-text-color); font-size: 0.8em; text-transform: uppercase; min-height: 1em; }
-  .bad { color: var(--error-color, #db4437); }
+  .bad { color: var(--sc-bad); }
   .row { border-top: 1px solid var(--divider-color); padding-top: 10px; display: flex; gap: 10px; align-items: center; }
   .row.split > div { flex: 1; text-align: center; }
   .row.split > div + div { border-left: 1px solid var(--divider-color); }
@@ -417,35 +616,80 @@ const STYLE = `
   .label { color: var(--secondary-text-color); font-size: 0.8em; }
   .value { font-weight: 600; }
   .time span:first-of-type { flex: 1; }
-  .clock { font-variant-numeric: tabular-nums; background: var(--card-background-color); border-radius: 8px; padding: 2px 8px; }
+  .clock { font-variant-numeric: tabular-nums; background: var(--card-background-color); border: 1px solid var(--sc-border); border-radius: 8px; padding: 2px 8px; }
   .foot { color: var(--secondary-text-color); font-size: 0.75em; text-align: center; }
-  .grid-block { display: flex; align-items: center; gap: 8px; }
-  .arcs { width: 78px; height: 180px; flex: none; }
-  .arc-track { fill: none; stroke: rgba(74, 127, 208, 0.25); stroke-width: 7; stroke-linecap: round; }
-  .arc-fill { fill: none; stroke: #4a7fd0; stroke-width: 7; stroke-linecap: round; }
-  .arc-fill.hot { stroke: var(--error-color, #db4437); }
-  .arc-label { fill: var(--secondary-text-color); font-size: 11px; }
-  .grid-value { display: flex; flex-direction: column; gap: 2px; }
-  .big-power { font-size: 2em; font-weight: 300; display: flex; align-items: center; gap: 4px; }
-  .big-power ha-icon { --mdc-icon-size: 28px; }
-  .unit { color: var(--secondary-text-color); font-size: 0.7em; margin-left: 2px; }
-  .battery { position: relative; display: flex; justify-content: center; }
-  .battery svg { width: 190px; height: 190px; }
-  .ring-track { fill: none; stroke: var(--divider-color); stroke-width: 8; }
-  .ring-fill { fill: none; stroke: var(--success-color, #43a047); stroke-width: 8; stroke-linecap: round; }
-  .battery-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
-  .soc { font-size: 2.4em; font-weight: 300; }
-  .site { min-height: 230px; }
-  .home-value { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
-  .bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; margin-top: 10px; }
-  .seg.pv, .dot.pv { background: #f2c94c; }
-  .seg.battery, .dot.battery { background: var(--success-color, #43a047); }
-  .seg.grid, .dot.grid { background: #4a7fd0; }
-  .seg.empty { background: var(--divider-color); }
-  .legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.85em; color: var(--secondary-text-color); }
-  .legend b { color: var(--primary-text-color); font-weight: 600; }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
-  .battery svg { width: 170px; height: 170px; }
+  .site-body { display: flex; align-items: center; gap: 10px; }
+  .site-art { flex: none; }
+  .site-art svg { height: 150px; width: auto; }
+  .site-data { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .big-power { font-size: 2em; font-weight: 300; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .unit { color: var(--secondary-text-color); font-size: 0.6em; margin-left: 3px; }
+  .rows { display: grid; grid-template-columns: auto minmax(30px, 1fr) auto; gap: 5px 8px; align-items: center; margin: 6px 0 2px;
+    font-size: 0.85em; font-variant-numeric: tabular-nums; }
+  .row-name { color: var(--secondary-text-color); }
+  .row-value { text-align: right; font-weight: 600; }
+  .meter { display: block; height: 6px; border-radius: 3px; background: var(--sc-face-3); overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 3px; }
+  .meter i.grid { background: var(--sc-grid); }
+  .meter i.pv { background: var(--sc-pv); }
+  .meter i.battery { background: var(--sc-ok); }
+  .meter i.hot { background: var(--sc-bad); }
+
+  .illu { display: block; overflow: visible; filter: var(--sc-glow); }
+  .illu .face { fill: var(--sc-face); stroke: var(--sc-line); stroke-width: 1.1; stroke-linejoin: round; }
+  .illu .face.side { fill: var(--sc-face-2); }
+  .illu .face.top { fill: var(--sc-face-3); }
+  .illu .floor .disc { fill: var(--sc-face); stroke: var(--sc-soft); stroke-width: 0.8; }
+  .illu .floor .ring, .illu .floor line { fill: none; stroke: var(--sc-floor); stroke-width: 0.6; }
+  .illu .edge { fill: none; stroke: var(--sc-line); stroke-width: 0.8; stroke-linecap: round; }
+  .illu .frame { fill: none; stroke: var(--sc-line); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+  .illu .far { fill: none; stroke: var(--sc-soft); stroke-width: 0.7; }
+  .illu .flow { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 2 6;
+    animation: sc-flow 0.8s linear infinite; animation-delay: var(--sc-phase, 0s); }
+  .illu .flow.reverse { animation-direction: reverse; }
+  .illu .flow.charge { stroke: var(--sc-ok); }
+  .illu .flow.grid { stroke: var(--sc-grid); stroke-width: 1.8; }
+  .illu .flow.grid.hot { stroke: var(--sc-bad); }
+  .illu .pulse { animation: sc-pulse 1.6s ease-in-out infinite; animation-delay: var(--sc-phase, 0s); }
+  @keyframes sc-flow { to { stroke-dashoffset: -8; } }
+  @keyframes sc-pulse { 50% { opacity: 0.45; } }
+  @media (prefers-reduced-motion: reduce) { .illu .flow, .illu .pulse { animation: none; } }
+
+  .scene { --sc-state: var(--sc-soft); }
+  .scene.charging { --sc-state: var(--sc-ok); }
+  .scene.connected { --sc-state: var(--sc-info); }
+  .scene.error { --sc-state: var(--sc-bad); }
+  .scene .screen { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
+  .scene .glyph { fill: var(--sc-state); }
+  .scene .glyph-line { stroke: var(--sc-state); stroke-width: 1.6; stroke-linecap: round; }
+  .scene.idle .glyph-line { stroke: var(--sc-soft); }
+  .scene .led { fill: var(--sc-state); }
+  .scene .socket { fill: var(--sc-face-3); stroke: var(--sc-state); stroke-width: 2; }
+  .scene .pin { fill: var(--sc-line); }
+  .scene .cable { fill: none; stroke: var(--sc-line); stroke-width: 2.4; stroke-linecap: round; }
+  .scene .plug { fill: var(--sc-line); }
+  .scene .plug.docked { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 1.2; }
+  .scene .bay { fill: var(--sc-face); stroke: var(--sc-line); stroke-opacity: 0.55; stroke-width: 1.1; stroke-dasharray: 5 4; }
+  .scene .car .shell { fill: var(--sc-face-2); stroke: var(--sc-line); stroke-width: 1.2; stroke-linejoin: round; }
+  .scene .car .glass { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
+  .scene .car .lamp { stroke: var(--sc-line); stroke-width: 2; stroke-linecap: round; }
+  .scene .car .wheel { fill: var(--sc-tile, transparent); stroke: var(--sc-line); stroke-width: 1.2; }
+  .scene .car .hub { fill: none; stroke: var(--sc-soft); stroke-width: 1; }
+
+  .illu .wire { fill: none; stroke: var(--sc-soft); stroke-width: 1; }
+  .illu .disc-ins { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.6; }
+
+  .battery-scene { --sc-level: var(--sc-ok); }
+  .battery-scene.mid { --sc-level: var(--sc-warn); }
+  .battery-scene.low { --sc-level: var(--sc-bad); }
+  .battery-scene .cell { fill: var(--sc-face); stroke: var(--sc-soft); stroke-width: 0.8; }
+  .battery-scene .cell-fill { fill: var(--sc-level); fill-opacity: 0.85; }
+  .battery-scene .bolt { fill: var(--sc-tile, #fff); stroke: var(--sc-line); stroke-width: 1.2; stroke-linejoin: round; }
+
+  .house-scene .panel { fill: var(--sc-face-2); stroke: var(--sc-soft); stroke-width: 0.6; }
+  .house-scene .panel.on { fill: var(--sc-pv); fill-opacity: var(--sc-panel); stroke: var(--sc-pv); }
+  .house-scene .window { fill: var(--sc-line); fill-opacity: var(--sc-window); stroke: var(--sc-line); stroke-width: 0.8; }
+  .house-scene .door { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
 `;
 
 if (!customElements.get("solar-cube-ev-card")) {
@@ -454,6 +698,6 @@ if (!customElements.get("solar-cube-ev-card")) {
   window.customCards.push({
     type: "solar-cube-ev-card",
     name: "Solar Cube EV",
-    description: "EV chargers found by the Solar Cube integration, with the grid connection and the battery.",
+    description: "EV chargers found by the Solar Cube integration, with the grid connection, the battery and the house load.",
   });
 }
