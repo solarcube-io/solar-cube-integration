@@ -45,6 +45,7 @@ from .coordinator import (
     COUNTER_GUARD_STORAGE_VERSION,
     SolarCubeDataCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
 )
@@ -67,7 +68,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.yaml import Secrets, load_yaml_dict
 
-PLATFORMS = ["sensor"]
+PLATFORMS = ["sensor", "binary_sensor"]
 
 LOGGER = logging.getLogger(__name__)
 
@@ -180,6 +181,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     forecast_coordinator = SolarCubeForecastCoordinator(hass, api, config)
     optimal_coordinator = SolarCubeOptimalActionsCoordinator(hass, api, config)
+    advice_coordinator = SolarCubeLoadAdviceCoordinator(hass, api, config)
 
     try:
         await data_coordinator.async_config_entry_first_refresh()
@@ -190,12 +192,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hass.async_add_executor_job(api.close)
         raise
 
+    # The advice is optional (a site may declare no flexible load), so a failed
+    # first query must not hold up the setup: its entities follow once a poll
+    # succeeds.
+    await advice_coordinator.async_refresh()
+
     domain_data = _domain_data(hass)
     domain_data[DATA_ENTRIES][entry.entry_id] = {
         "api": api,
         "data_coordinator": data_coordinator,
         "forecast_coordinator": forecast_coordinator,
         "optimal_coordinator": optimal_coordinator,
+        "advice_coordinator": advice_coordinator,
         CONF_DATA_BUCKET: config[CONF_DATA_BUCKET],
         CONF_AGENTS_BUCKET: config[CONF_AGENTS_BUCKET],
         CONF_NAME: config.get(CONF_NAME) or entry.title,

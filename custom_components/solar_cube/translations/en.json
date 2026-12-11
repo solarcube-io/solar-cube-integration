@@ -63,6 +63,35 @@
       "unknown": "Unexpected error. See logs for details."
     }
   },
+  "entity": {
+    "sensor": {
+      "load_advice": {
+        "state": {
+          "certainly_not": "Certainly not",
+          "rather_not": "Rather not",
+          "rather_yes": "Rather yes",
+          "certainly_yes": "Certainly yes"
+        },
+        "state_attributes": {
+          "level": {
+            "name": "Level"
+          },
+          "reasons": {
+            "name": "Reasons"
+          },
+          "next_change": {
+            "name": "Next change"
+          },
+          "next_level": {
+            "name": "Next level"
+          },
+          "upcoming": {
+            "name": "Upcoming levels"
+          }
+        }
+      }
+    }
+  },
   "issues": {
     "restart_required": {
       "title": "Restart required",
