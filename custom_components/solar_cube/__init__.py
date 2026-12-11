@@ -26,6 +26,7 @@ from .const import (
     DASHBOARD_SPECS,
     DATA_AUTOMATIONS_IMPORTED,
     DATA_ENTRIES,
+    DATA_FRONTEND_REGISTERED,
     DATA_LOVELACE_RETRY_SCHEDULED,
     DATA_RESTART_NOTIFICATION_SHOWN,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
@@ -33,6 +34,9 @@ from .const import (
     DEFAULT_REAPPLY_DASHBOARDS,
     DEFAULT_RUN_FRONTEND_INSTALLER,
     DOMAIN,
+    FRONTEND_CARDS,
+    FRONTEND_DIR,
+    FRONTEND_URL_PATH,
     ISSUE_DASHBOARDS_OUTDATED,
     ISSUE_RESTART_REQUIRED,
     OPT_FRONTEND_DEPS_REVISION,
@@ -45,6 +49,7 @@ from .const import (
 from .coordinator import (
     COUNTER_GUARD_STORAGE_VERSION,
     SolarCubeDataCoordinator,
+    SolarCubeEvCoordinator,
     SolarCubeForecastCoordinator,
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
@@ -53,7 +58,12 @@ from .coordinator import (
 from .sensor_definitions import SENSOR_DEFINITIONS
 
 from homeassistant.components import persistent_notification
-from homeassistant.components.frontend import async_register_built_in_panel
+from homeassistant.components.frontend import (
+    add_extra_js_url,
+    async_register_built_in_panel,
+    async_remove_panel,
+)
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_NAME,
@@ -67,6 +77,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 from homeassistant.util.yaml import Secrets, load_yaml_dict
 
 PLATFORMS = ["sensor", "binary_sensor"]
@@ -167,6 +178,23 @@ def _frontend_cards_outdated(config_dir: str, installed_revision: str | None) ->
         return False
 
 
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Serve the cards in frontend/ and load them on every dashboard.
+
+    The version in the URL makes browsers fetch a card again after an upgrade.
+    """
+
+    if hass.data.get(DATA_FRONTEND_REGISTERED) or getattr(hass, "http", None) is None:
+        return
+    hass.data[DATA_FRONTEND_REGISTERED] = True
+    integration = await async_get_integration(hass, DOMAIN)
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(FRONTEND_URL_PATH, str(FRONTEND_DIR), True)]
+    )
+    for card in FRONTEND_CARDS:
+        add_extra_js_url(hass, f"{FRONTEND_URL_PATH}/{card}?v={integration.version}")
+
+
 async def _async_run_frontend_installer(
     hass: HomeAssistant,
 ) -> tuple[int, str, str]:
@@ -213,6 +241,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     forecast_coordinator = SolarCubeForecastCoordinator(hass, api, config)
     optimal_coordinator = SolarCubeOptimalActionsCoordinator(hass, api, config)
     advice_coordinator = SolarCubeLoadAdviceCoordinator(hass, api, config)
+    ev_coordinator = SolarCubeEvCoordinator(hass, api, config)
 
     try:
         await data_coordinator.async_config_entry_first_refresh()
@@ -227,6 +256,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # first query must not hold up the setup: its entities follow once a poll
     # succeeds.
     await advice_coordinator.async_refresh()
+    # Likewise the EV chargers: most sites have none.
+    await ev_coordinator.async_refresh()
+    await _async_register_frontend(hass)
 
     domain_data = _domain_data(hass)
     domain_data[DATA_ENTRIES][entry.entry_id] = {
@@ -235,6 +267,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "forecast_coordinator": forecast_coordinator,
         "optimal_coordinator": optimal_coordinator,
         "advice_coordinator": advice_coordinator,
+        "ev_coordinator": ev_coordinator,
         CONF_DATA_BUCKET: config[CONF_DATA_BUCKET],
         CONF_AGENTS_BUCKET: config[CONF_AGENTS_BUCKET],
         CONF_NAME: config.get(CONF_NAME) or entry.title,
@@ -809,6 +842,29 @@ async def _async_ensure_storage_dashboards(
 
     for spec in dashboard_specs:
         url_path = spec["url_path"]
+
+        option = spec.get("option")
+        if option and not config.get(option, False):
+            # An optional dashboard that is not ticked: remove the copy this
+            # integration created, if any. A dashboard of the user's own with
+            # the same path was never seeded and is left alone.
+            if url_path in seeded:
+                if (item := existing.get(url_path)) is not None:
+                    try:
+                        await LovelaceStorage(hass, item).async_delete()
+                        await dashboards_collection.async_delete_item(item["id"])
+                    except Exception as err:  # noqa: BLE001
+                        LOGGER.warning(
+                            "Solar Cube failed to remove dashboard %s: %s", url_path, err
+                        )
+                        failed = True
+                        continue
+                lovelace_data.dashboards.pop(url_path, None)
+                async_remove_panel(hass, url_path, warn_if_unknown=False)
+                seeded.pop(url_path)
+                changed = True
+                LOGGER.info("Removed Lovelace Storage dashboard '%s'", url_path)
+            continue
 
         source_path = await hass.async_add_executor_job(
             _resolve_source, spec["filename"]

@@ -1,0 +1,11 @@
+# Solar Cube EV: one card that finds the site's EV chargers itself (up to three
+# columns) and adds the grid connection and the battery. The card translates
+# itself, so this dashboard is the same in every language.
+views:
+  - title: Solar Cube EV
+    path: ev
+    icon: mdi:ev-station
+    type: panel
+    cards:
+      - type: custom:solar-cube-ev-card
+        max_chargers: 3

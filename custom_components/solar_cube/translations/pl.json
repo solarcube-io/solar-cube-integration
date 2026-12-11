@@ -14,7 +14,8 @@
           "import_dashboards": "Importuj dashboardy",
           "language": "Język dashboardów",
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
-          "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)"
+          "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
+          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)"
         }
       },
       "reauth_confirm": {
@@ -53,7 +54,9 @@
           "language": "Język dashboardów",
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
-          "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)"
+          "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)",
+          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
+          "ev_phase_limit_a": "Panel EV: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)"
         }
       }
     },
@@ -88,6 +91,34 @@
           "upcoming": {
             "name": "Nadchodzące poziomy"
           }
+        }
+      },
+      "ev_status": {
+        "state": {
+          "starting": "Uruchamianie",
+          "no_vehicle": "Brak pojazdu",
+          "ready": "Pojazd podłączony",
+          "charging": "Ładowanie",
+          "error": "Błąd",
+          "rejected": "Ładowanie odrzucone",
+          "limit_reached": "Ładowanie zakończone"
+        }
+      },
+      "ev_charge_mode": {
+        "state": {
+          "manual": "Ręczny",
+          "auto": "Automatyczny",
+          "scheduled": "Harmonogram"
+        }
+      },
+      "ev_smart_charging": {
+        "state": {
+          "not_managed": "Bez sterowania",
+          "no_advice": "Brak planu",
+          "certainly_not": "Wstrzymane",
+          "rather_not": "Minimalna moc",
+          "rather_yes": "Ładowanie",
+          "certainly_yes": "Pełna moc"
         }
       }
     }

@@ -10,10 +10,17 @@ from .api import SolarCubeApi, SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_DATA_BUCKET,
+    CONF_EV_PHASE_LIMIT_A,
+    DEFAULT_EV_PHASE_LIMIT_A,
     DOMAIN,
+    EV_IDLE_UPDATE_INTERVAL,
+    EV_UPDATE_INTERVAL,
     FORECAST_UPDATE_INTERVAL,
     LOAD_ADVICE_UPDATE_INTERVAL,
     OPTIMAL_ACTIONS_UPDATE_INTERVAL,
+    PROFILE_BUCKET,
+    PROFILE_MEASUREMENT,
+    PROFILE_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
 )
 from .counter_guard import CounterGuard
@@ -258,3 +265,86 @@ class SolarCubeLoadAdviceCoordinator(_SolarCubeCoordinator):
             bucket=self._agents_bucket,
             hass_timezone=self.hass.config.time_zone,
         )
+
+
+# Nominal phase voltage used to turn powers into currents (the meters' own
+# voltage would differ by a few percent, which does not matter for a display).
+NOMINAL_PHASE_VOLTAGE = 230.0
+
+
+def phase_limit_amps(configured: Any, grid_max_power_kw: Any) -> float | None:
+    """Return the current per phase the EV panel scales the grid phases to.
+
+    A configured value above 0 wins; otherwise the grid connection power of the
+    profile split over three phases at the nominal voltage; None when neither
+    is known.
+    """
+
+    try:
+        if configured is not None and float(configured) > 0:
+            return float(configured)
+    except (TypeError, ValueError):
+        pass
+    try:
+        power_kw = float(grid_max_power_kw)
+    except (TypeError, ValueError):
+        return None
+    if power_kw <= 0:
+        return None
+    return round(power_kw * 1000 / 3 / NOMINAL_PHASE_VOLTAGE, 1)
+
+
+class SolarCubeEvCoordinator(_SolarCubeCoordinator):
+    """Coordinator for the EV chargers: their latest values and the phase limit.
+
+    Data: ``{"chargers": {"evcs0": {...}}, "controllers": {"0": {...}},
+    "phase_limit_a": float | None}``. Polls as often as the live data while the
+    site has chargers and every few minutes otherwise, so a site without any
+    costs next to nothing.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: SolarCubeApi,
+        entry_data: dict[str, Any],
+    ) -> None:
+        super().__init__(hass, api, entry_data, "ev_chargers", EV_UPDATE_INTERVAL)
+        self._grid_max_power_kw: Any = None
+        self._profile_checked: Any = None
+
+    async def _async_grid_max_power_kw(self) -> Any:
+        now = dt_util.utcnow()
+        if (
+            self._profile_checked is not None
+            and now - self._profile_checked < PROFILE_UPDATE_INTERVAL
+        ):
+            return self._grid_max_power_kw
+        self._profile_checked = now
+        try:
+            raw = await self.api.async_query_last_batch(
+                bucket=PROFILE_BUCKET,
+                measurement=PROFILE_MEASUREMENT,
+                fields=["grid_max_power_kw"],
+                range_start="-30d",
+            )
+        except SolarCubeApiRequestError as err:
+            # Older hems_agent versions write no profile snapshot.
+            _LOGGER.debug("No grid connection power in the profile: %s", err)
+        else:
+            self._grid_max_power_kw = raw.get("grid_max_power_kw")
+        return self._grid_max_power_kw
+
+    async def _async_fetch(self) -> dict[str, Any]:
+        data: dict[str, Any] = await self.api.async_get_ev_chargers(
+            bucket=self.entry_data[CONF_DATA_BUCKET]
+        )
+        self.update_interval = (
+            EV_UPDATE_INTERVAL if data["chargers"] else EV_IDLE_UPDATE_INTERVAL
+        )
+        data["phase_limit_a"] = phase_limit_amps(
+            self.entry_data.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
+            await self._async_grid_max_power_kw(),
+        )
+        return data
+

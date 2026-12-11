@@ -53,6 +53,56 @@ ADVICE_FIELDS: dict[str, tuple[str, str]] = {
 }
 
 
+# EV chargers: OpenEMS Evcs components (evcs0, evcs1, ...) and the Solar Cube EV
+# charging controller of each (ctrlSolarCubeEvCharging0, ...). The query matches
+# the component ids, so it finds however many chargers the site has; evcsCluster0
+# and the like are left out by the digits-only id.
+EV_CHARGER_CHANNELS: tuple[str, ...] = (
+    "ActivePower",
+    "ActivePowerL1",
+    "ActivePowerL2",
+    "ActivePowerL3",
+    "Status",
+    "EnergySession",
+    "ActiveProductionEnergy",
+    "ChargeMode",
+    "SetChargePowerLimit",
+    "Phases",
+    "ChargerFault",
+    "ChargingstationCommunicationFailed",
+    "ModbusCommunicationFailed",
+)
+EV_CONTROLLER_CHANNELS: tuple[str, ...] = ("AdviceLevel", "ChargePowerTarget")
+EV_CHARGER_PREFIX = "evcs"
+EV_CONTROLLER_PREFIX = "ctrlSolarCubeEvCharging"
+_EV_FIELD_REGEX = (
+    rf"^({EV_CHARGER_PREFIX}[0-9]+\/({'|'.join(EV_CHARGER_CHANNELS)})"
+    rf"|{EV_CONTROLLER_PREFIX}[0-9]+\/({'|'.join(EV_CONTROLLER_CHANNELS)}))$"
+)
+
+
+def parse_ev_fields(values: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Group ``{"evcs0/ActivePower": v, ...}`` by component.
+
+    Returns ``{"chargers": {"evcs0": {"ActivePower": v}}, "controllers": {"0":
+    {...}}}``; a controller is keyed by its index, which pairs it with the
+    charger of the same index.
+    """
+
+    chargers: dict[str, dict[str, Any]] = {}
+    controllers: dict[str, dict[str, Any]] = {}
+    for field, value in values.items():
+        component, _, channel = field.partition("/")
+        if component.startswith(EV_CONTROLLER_PREFIX):
+            index = component.removeprefix(EV_CONTROLLER_PREFIX)
+            if index.isdigit() and channel in EV_CONTROLLER_CHANNELS:
+                controllers.setdefault(index, {})[channel] = value
+        elif component.startswith(EV_CHARGER_PREFIX):
+            if component.removeprefix(EV_CHARGER_PREFIX).isdigit() and channel in EV_CHARGER_CHANNELS:
+                chargers.setdefault(component, {})[channel] = value
+    return {"chargers": chargers, "controllers": controllers}
+
+
 class SolarCubeApiAuthError(Exception):
     """Raised when InfluxDB returns an authentication error (401)."""
 
@@ -267,6 +317,30 @@ class SolarCubeApi:
         return [
             {"dt": hour_key, **data} for hour_key, data in sorted(actions.items())
         ]
+
+    async def async_get_ev_chargers(
+        self, bucket: str, measurement: str = "data", range_start: str = "-10m"
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the latest values of every EV charger and its controller.
+
+        One query for any number of chargers; see ``parse_ev_fields`` for the
+        shape. A site without chargers gets two empty dicts.
+        """
+
+        flux = (
+            f"from(bucket: {self._bucket_literal(bucket)}) "
+            f"|> range(start: {range_start}) "
+            f'|> filter(fn: (r) => r["_measurement"] == {self._flux_str_literal(measurement)}) '
+            f'|> filter(fn: (r) => r["_field"] =~ /{_EV_FIELD_REGEX}/) '
+            "|> last()"
+        )
+        result = await self._async_query(flux, "ev_chargers")
+        values = {
+            record.get_field(): record.get_value()
+            for table in result
+            for record in table.records
+        }
+        return parse_ev_fields(values)
 
     async def async_get_load_advice(
         self, bucket: str, hass_timezone: str

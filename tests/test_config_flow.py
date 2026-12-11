@@ -87,6 +87,16 @@ class TestUserFlow:
         key = next(k for k in schema if k == CONF_RUN_FRONTEND_INSTALLER)
         assert key.default() is True
 
+    async def test_optional_panels_are_unticked(self, hass) -> None:
+        from custom_components.solar_cube.const import CONF_DASHBOARD_EV
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        schema = result["data_schema"].schema
+        key = next(k for k in schema if k == CONF_DASHBOARD_EV)
+        assert key.default() is False
+
     async def test_no_lcd_field_is_offered(self, hass, mock_validate) -> None:
         """The Solar LCD Bridge reads InfluxDB itself; nothing to configure here."""
         result = await hass.config_entries.flow.async_init(
@@ -196,6 +206,31 @@ class TestOptionsFlow:
         assert result["type"] is data_entry_flow.FlowResultType.CREATE_ENTRY
         assert result["data"][OPT_ORPHAN_CLEANUP_DONE] is True
         assert INTERNAL_OPTION_KEYS & set(result["data"])
+
+    async def test_the_ev_panel_and_phase_limit_are_stored(
+        self, hass, entry, mock_validate
+    ) -> None:
+        from custom_components.solar_cube.const import (
+            CONF_DASHBOARD_EV,
+            CONF_EV_PHASE_LIMIT_A,
+        )
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_URL: "http://influx:8086",
+                CONF_ORG: "solarcube",
+                CONF_DATA_BUCKET: "db",
+                CONF_AGENTS_BUCKET: "agents",
+                "import_dashboards": True,
+                "configure_energy_dashboard": False,
+                CONF_DASHBOARD_EV: True,
+                CONF_EV_PHASE_LIMIT_A: 25,
+            },
+        )
+        assert result["data"][CONF_DASHBOARD_EV] is True
+        assert result["data"][CONF_EV_PHASE_LIMIT_A] == 25
 
     async def test_empty_token_keeps_the_existing_one(
         self, hass, entry, mock_validate

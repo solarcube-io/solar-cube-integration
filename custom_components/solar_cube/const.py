@@ -60,6 +60,20 @@ OPT_SEEDED_DASHBOARDS: Final = "_seeded_dashboards"
 # again without the user having to ask for it.
 OPT_FRONTEND_DEPS_REVISION: Final = "_frontend_deps_revision"
 
+# Optional dashboards: off when the integration is installed, each one added
+# next to the default dashboards only when its option is ticked, and removed
+# again when it is unticked.
+CONF_DASHBOARD_EV: Final = "dashboard_ev"
+OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV,)
+
+# Current per phase (A) the EV panel scales the grid phases to. 0 = derived from
+# the grid connection power in the hems profile (kW / 3 / 230 V).
+CONF_EV_PHASE_LIMIT_A: Final = "ev_phase_limit_a"
+DEFAULT_EV_PHASE_LIMIT_A: Final = 0
+# hems_agent's snapshot of the device profile (bucket/measurement it writes).
+PROFILE_BUCKET: Final = "profile"
+PROFILE_MEASUREMENT: Final = "device_profile"
+
 # One-shot: overwrite the shipped dashboards, the Energy dashboard and the
 # shipped automations, discarding local edits to them.
 CONF_REAPPLY_DASHBOARDS: Final = "reapply_dashboards"
@@ -76,6 +90,14 @@ INTERNAL_OPTION_KEYS: Final = frozenset(
     }
 )
 
+# The cards this integration serves itself (frontend/), registered once per Home
+# Assistant run. A top-level hass.data key, not under DOMAIN: that is cleared when
+# the last entry unloads, and the static route cannot be registered twice.
+FRONTEND_DIR: Final = Path(__file__).parent / "frontend"
+FRONTEND_URL_PATH: Final = f"/{DOMAIN}_frontend"
+FRONTEND_CARDS: Final = ("solar-cube-ev-card.js",)
+DATA_FRONTEND_REGISTERED: Final = f"{DOMAIN}_frontend_registered"
+
 ISSUE_RESTART_REQUIRED: Final = "restart_required"
 # Raised when a shipped dashboard has been updated but the user's copy was
 # edited, so it was left alone rather than overwritten.
@@ -88,6 +110,7 @@ DASHBOARD_DEPENDENCIES_PATH: Final = PACKAGED_DASHBOARDS_DIR / "dependencies.jso
 
 # Lovelace Storage dashboards created on first setup, per language.
 # url_path values must be slug-like and contain a hyphen (Home Assistant validation).
+# A spec with "option" is optional: created only while that option is ticked.
 DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
     "en": (
         {
@@ -107,6 +130,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "title": "Solar Cube Forecasts",
             "icon": "mdi:weather-sunny-alert",
             "filename": "forecasts_solar_cube_en.yaml",
+        },
+        {
+            "url_path": "solar-cube-ev",
+            "title": "Solar Cube EV",
+            "icon": "mdi:ev-station",
+            "filename": "ev_solar_cube.yaml",
+            "option": CONF_DASHBOARD_EV,
         },
     ),
     "pl": (
@@ -128,6 +158,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "icon": "mdi:weather-sunny-alert",
             "filename": "forecasts_solar_cube_pl.yaml",
         },
+        {
+            "url_path": "solar-cube-ev",
+            "title": "Solar Cube EV",
+            "icon": "mdi:ev-station",
+            "filename": "ev_solar_cube.yaml",
+            "option": CONF_DASHBOARD_EV,
+        },
     ),
 }
 
@@ -137,6 +174,11 @@ OPTIMAL_ACTIONS_UPDATE_INTERVAL: Final = timedelta(minutes=30)
 # The advice entities move to the next slot on the quarter hour from the cached
 # plan; the poll only picks up a new plan.
 LOAD_ADVICE_UPDATE_INTERVAL: Final = timedelta(minutes=5)
+# EV chargers: as often as the live data while there are any, rarely otherwise.
+EV_UPDATE_INTERVAL: Final = timedelta(seconds=30)
+EV_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
+# The grid connection power in the profile changes rarely.
+PROFILE_UPDATE_INTERVAL: Final = timedelta(minutes=30)
 
 
 def normalize_language(value: str | None, fallback: str = DEFAULT_LANGUAGE) -> str:

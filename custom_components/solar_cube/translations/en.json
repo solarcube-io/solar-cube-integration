@@ -14,7 +14,8 @@
           "import_dashboards": "Import dashboards",
           "language": "Dashboard language",
           "run_frontend_installer": "Automatically download the required dashboard cards (recommended)",
-          "configure_energy_dashboard": "Configure Home Assistant Energy dashboard"
+          "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
+          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)"
         }
       },
       "reauth_confirm": {
@@ -53,7 +54,9 @@
           "language": "Dashboard language",
           "run_frontend_installer": "Automatically download the required dashboard cards (recommended)",
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
-          "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)"
+          "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
+          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
+          "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)"
         }
       }
     },
@@ -88,6 +91,34 @@
           "upcoming": {
             "name": "Upcoming levels"
           }
+        }
+      },
+      "ev_status": {
+        "state": {
+          "starting": "Starting",
+          "no_vehicle": "No vehicle",
+          "ready": "Vehicle connected",
+          "charging": "Charging",
+          "error": "Error",
+          "rejected": "Charging rejected",
+          "limit_reached": "Finished charging"
+        }
+      },
+      "ev_charge_mode": {
+        "state": {
+          "manual": "Manual",
+          "auto": "Auto",
+          "scheduled": "Scheduled"
+        }
+      },
+      "ev_smart_charging": {
+        "state": {
+          "not_managed": "Not managed",
+          "no_advice": "No plan",
+          "certainly_not": "Paused",
+          "rather_not": "Minimum",
+          "rather_yes": "Charging",
+          "certainly_yes": "Full power"
         }
       }
     }

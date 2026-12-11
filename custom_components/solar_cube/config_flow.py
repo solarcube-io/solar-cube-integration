@@ -11,7 +11,9 @@ from .api import SolarCubeApi, SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
+    CONF_DASHBOARD_EV,
     CONF_DATA_BUCKET,
+    CONF_EV_PHASE_LIMIT_A,
     CONF_IMPORT_DASHBOARDS,
     CONF_LANGUAGE,
     CONF_ORG,
@@ -20,6 +22,7 @@ from .const import (
     DEFAULT_AGENTS_BUCKET,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
     DEFAULT_DATA_BUCKET,
+    DEFAULT_EV_PHASE_LIMIT_A,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_NAME,
     DEFAULT_ORG,
@@ -151,6 +154,8 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_CONFIGURE_ENERGY_DASHBOARD,
                     default=DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                 ): bool,
+                # Optional panels: off unless ticked, each on its own.
+                vol.Optional(CONF_DASHBOARD_EV, default=False): bool,
             }
         )
 
@@ -262,6 +267,10 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                             user_input.get(CONF_LANGUAGE),
                             current.get(CONF_LANGUAGE),
                         ),
+                        CONF_DASHBOARD_EV: user_input.get(CONF_DASHBOARD_EV, False),
+                        CONF_EV_PHASE_LIMIT_A: user_input.get(
+                            CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A
+                        ),
                         CONF_RUN_FRONTEND_INSTALLER: user_input.get(
                             CONF_RUN_FRONTEND_INSTALLER,
                             DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -334,6 +343,13 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                     ),
                 ): bool,
+                vol.Required(
+                    CONF_DASHBOARD_EV, default=current.get(CONF_DASHBOARD_EV, False)
+                ): bool,
+                vol.Required(
+                    CONF_EV_PHASE_LIMIT_A,
+                    default=current.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=1000)),
             }
         )
 

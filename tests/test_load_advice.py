@@ -263,6 +263,7 @@ class TestEntities:
             "next_change": "2026-12-01T10:30:00+00:00",
             "next_level": 2,
             "upcoming": upcoming(PLAN, dt_util.now()),
+            "solar_cube_key": "ev_charge_advice",
         }
         assert cost.native_value == 0.1234
         assert recommended.is_on is True
@@ -347,6 +348,9 @@ class TestSetup:
             api.async_get_optimal_actions = AsyncMock(return_value=[])
             api.async_get_load_advice = (
                 advice if isinstance(advice, AsyncMock) else AsyncMock(return_value=advice)
+            )
+            api.async_get_ev_chargers = AsyncMock(
+                return_value={"chargers": {}, "controllers": {}}
             )
             api.close = MagicMock()
             entry = MockConfigEntry(

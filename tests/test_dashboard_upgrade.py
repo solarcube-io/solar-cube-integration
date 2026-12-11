@@ -57,6 +57,9 @@ class FakeStore:
     async def async_save(self, config):
         self.documents[self.url_path] = config
 
+    async def async_delete(self):
+        self.documents.pop(self.url_path, None)
+
 
 @pytest.fixture
 def lovelace(hass, tmp_path):
@@ -85,14 +88,21 @@ def lovelace(hass, tmp_path):
 
     collection.async_create_item = AsyncMock(side_effect=_create)
 
+    async def _delete(item_id):
+        created[:] = [item for item in created if item["id"] != item_id]
+
+    collection.async_delete_item = AsyncMock(side_effect=_delete)
+    remove_panel = MagicMock()
+
     with (
         patch.object(sc, "PACKAGED_DASHBOARDS_DIR", packaged),
         patch("homeassistant.components.lovelace.dashboard.DashboardsCollection",
               return_value=collection),
         patch("homeassistant.components.lovelace.dashboard.LovelaceStorage", FakeStore),
         patch.object(sc, "async_register_built_in_panel", MagicMock()),
+        patch.object(sc, "async_remove_panel", remove_panel),
     ):
-        yield {"dir": packaged, "collection": collection}
+        yield {"dir": packaged, "collection": collection, "remove_panel": remove_panel}
 
 
 def ship(lovelace, config) -> None:
@@ -366,3 +376,56 @@ class TestAutomations:
         written = yaml.safe_load((tmp_path / "automations.yaml").read_text())
         assert {a["id"] for a in written} == {"mine", "sc1"}
         assert next(a for a in written if a["id"] == "mine")["alias"] == "Mine"
+
+
+class TestOptionalDashboards:
+    EV = "solar-cube-ev"
+
+    async def test_off_on_install(self, hass, lovelace) -> None:
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        assert self.EV not in FakeStore.documents
+        assert self.EV not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The default dashboards are there.
+        assert first_url() in FakeStore.documents
+
+    async def test_added_with_the_defaults_when_ticked(self, hass, lovelace) -> None:
+        entry = make_entry(hass, **{C.CONF_DASHBOARD_EV: True})
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[self.EV] == SHIPPED_V1
+        assert first_url() in FakeStore.documents
+        assert self.EV in entry.options[C.OPT_SEEDED_DASHBOARDS]
+
+    async def test_removed_when_unticked(self, hass, lovelace) -> None:
+        entry = make_entry(hass, **{C.CONF_DASHBOARD_EV: True})
+        await seed(hass, entry)
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_EV: False}
+        )
+
+        assert await seed(hass, entry) is True
+        assert self.EV not in FakeStore.documents
+        lovelace["collection"].async_delete_item.assert_awaited_once_with(self.EV)
+        lovelace["remove_panel"].assert_called_once_with(hass, self.EV, warn_if_unknown=False)
+        assert self.EV not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The default dashboards stay.
+        assert first_url() in FakeStore.documents
+
+    async def test_a_users_own_dashboard_at_that_path_is_left_alone(
+        self, hass, lovelace
+    ) -> None:
+        await lovelace["collection"].async_create_item({"url_path": self.EV, "title": "Mine"})
+        FakeStore.documents[self.EV] = USER_EDITED
+        entry = make_entry(hass)
+
+        await seed(hass, entry)
+        assert FakeStore.documents[self.EV] == USER_EDITED
+        lovelace["collection"].async_delete_item.assert_not_awaited()
+
+    def test_every_language_ships_the_ev_dashboard(self) -> None:
+        for specs in C.DASHBOARD_SPECS.values():
+            ev = [spec for spec in specs if spec.get("option") == C.CONF_DASHBOARD_EV]
+            assert len(ev) == 1
+            assert ev[0]["title"] == "Solar Cube EV"
+            assert (C.PACKAGED_DASHBOARDS_DIR / ev[0]["filename"]).is_file()
+
