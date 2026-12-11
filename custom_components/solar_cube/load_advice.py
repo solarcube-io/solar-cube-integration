@@ -47,6 +47,10 @@ REASONS: tuple[tuple[int, str], ...] = (
     (32, "no_heating_demand"),
     (64, "comfort"),
     (128, "fallback_prices"),
+    (256, "battery_export"),
+    (512, "planned"),
+    (1024, "battery_grid_charge"),
+    (2048, "min_off_time"),
 )
 
 # Load (api.ADVICE_LOADS) -> (display name, icon). The display name also forms

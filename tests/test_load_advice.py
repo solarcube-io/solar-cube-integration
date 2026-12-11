@@ -156,8 +156,9 @@ class TestHelpers:
             (1 | 2, ["pv_surplus", "cheap"]),
             (4 | 8 | 16, ["grid_limit", "peak_price", "battery_would_cover"]),
             (32 | 64 | 128, ["no_heating_demand", "comfort", "fallback_prices"]),
+            (256 | 512 | 1024 | 2048, ["battery_export", "planned", "battery_grid_charge", "min_off_time"]),
             # An unknown bit from a newer hems_agent is left out.
-            (256 | 1, ["pv_surplus"]),
+            (4096 | 1, ["pv_surplus"]),
             (None, []),
         ],
     )

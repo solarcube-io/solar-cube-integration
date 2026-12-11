@@ -40,6 +40,26 @@ const TEXTS = {
     charging: "charging",
     discharging: "discharging",
     idle: "idle",
+    batteryEms: "Battery + EMS",
+    evAdvice: "EV charging advice",
+    chargeNowUntil: "Charge now, until",
+    nextWindow: "Next charging window",
+    noWindow: "No charging window in the next 24 h",
+    levels: ["no", "rather not", "rather yes", "yes"],
+    reasons: {
+      pv_surplus: "PV surplus",
+      cheap: "cheap energy",
+      grid_limit: "grid connection limit",
+      peak_price: "peak price",
+      battery_would_cover: "the home battery would cover it",
+      no_heating_demand: "no heating demand",
+      comfort: "comfort",
+      fallback_prices: "fallback prices",
+      battery_export: "the battery exports to the grid",
+      planned: "planned by the optimiser",
+      battery_grid_charge: "the battery charges from the grid",
+      min_off_time: "minimum off time",
+    },
   },
   pl: {
     charger: "Ładowarka",
@@ -69,6 +89,26 @@ const TEXTS = {
     charging: "ładowanie",
     discharging: "rozładowanie",
     idle: "postój",
+    batteryEms: "Bateria + EMS",
+    evAdvice: "Rekomendacja ładowania EV",
+    chargeNowUntil: "Ładuj teraz, do",
+    nextWindow: "Następne okno ładowania",
+    noWindow: "Brak okna ładowania w ciągu 24 h",
+    levels: ["nie", "raczej nie", "raczej tak", "tak"],
+    reasons: {
+      pv_surplus: "nadwyżka PV",
+      cheap: "tania energia",
+      grid_limit: "limit przyłącza",
+      peak_price: "wysoka cena",
+      battery_would_cover: "pokryłaby to bateria domowa",
+      no_heating_demand: "brak potrzeby grzania",
+      comfort: "komfort",
+      fallback_prices: "ceny zastępcze",
+      battery_export: "bateria oddaje do sieci",
+      planned: "zaplanowane w optymalizacji",
+      battery_grid_charge: "bateria ładuje się z sieci",
+      min_off_time: "minimalna przerwa",
+    },
   },
 };
 
@@ -81,6 +121,9 @@ const FLOW_THRESHOLD_W = 30;
 // Animations restart whenever the card re-renders; every one of them repeats
 // within this period, so a delay taken from the clock keeps them running smoothly.
 const ANIMATION_PERIOD_MS = 1600;
+// The advice strip shows this far ahead (the sensor's "upcoming" reaches 24 h).
+const ADVICE_HORIZON_MS = 24 * 3600 * 1000;
+const HOUR_MS = 3600 * 1000;
 
 function num(stateObj) {
   if (!stateObj) return null;
@@ -168,7 +211,7 @@ function chargerScene(tone, connected) {
   const bay = connected
     ? carSvg()
     : `<polygon class="bay" points="${pts([[104, 138], [212, 138], [222, 128], [114, 128]])}"/>`;
-  return `<svg class="illu scene ${tone}" viewBox="0 0 240 150" aria-hidden="true">
+  return `<svg class="illu scene ${tone}" viewBox="0 8 240 140" aria-hidden="true">
     ${floor(120, 131, 114, 15)}
     ${bay}
     ${prism(32, 122, 40, 4, "base")}
@@ -500,9 +543,10 @@ class SolarCubeEvCard extends HTMLElement {
     const moving = essWatts !== null && Math.abs(essWatts) >= FLOW_THRESHOLD_W;
     const direction = moving ? (essWatts > 0 ? "discharging" : "charging") : null;
     const directionText = essWatts === null ? "" : moving ? t[direction] : t.idle;
+    const ems = this._emsSection(keys);
     return `
       <section class="column site">
-        <div class="top"><div class="name">${escapeHtml(t.battery)}</div></div>
+        <div class="top"><div class="name">${escapeHtml(ems ? t.batteryEms : t.battery)}</div></div>
         <div class="site-body">
           <div class="site-art">${batteryScene(soc, direction)}</div>
           <div class="site-data">
@@ -512,7 +556,57 @@ class SolarCubeEvCard extends HTMLElement {
             <div class="label">${voltage === null ? "--" : voltage.toFixed(0)} V</div>
           </div>
         </div>
+        ${ems}
       </section>`;
+  }
+
+  /* hems_agent's EV charging advice: the level now with its reasons, the levels
+   * of the next 24 hours and the next recommended charging window. */
+  _emsSection(keys) {
+    const t = this._t;
+    const advice = this._state(keys.ev_charge_advice);
+    if (!advice || ["unknown", "unavailable"].includes(advice.state)) return "";
+    const attrs = advice.attributes || {};
+    const level = Number.isInteger(attrs.level) ? attrs.level : null;
+    const reasons = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
+    const now = Date.now();
+    const end = now + ADVICE_HORIZON_MS;
+    const at = (time) => r1(((time - now) / ADVICE_HORIZON_MS) * 100);
+    const slots = (attrs.upcoming || [])
+      .map((run) => {
+        const from = Math.max(Date.parse(run.start), now);
+        const to = Math.min(Date.parse(run.end), end);
+        if (!(to > from)) return "";
+        const known = Number.isInteger(run.level) && t.levels[run.level] !== undefined;
+        const title = `${this._time(from)}–${this._time(to)}${known ? ` · ${t.levels[run.level]}` : ""}`;
+        return `<span class="slot l${known ? run.level : "x"}" style="left:${at(from)}%;width:${at(to) - at(from)}%" title="${escapeHtml(title)}"></span>`;
+      })
+      .join("");
+    // Every 6 hours on the clock, not too close to "now" at the left edge.
+    const ticks = [];
+    for (let time = Math.ceil(now / HOUR_MS) * HOUR_MS; time < end; time += HOUR_MS) {
+      if (new Date(time).getHours() % 6 === 0 && at(time) > 12 && at(time) < 94) {
+        ticks.push(`<span class="tick" style="left:${at(time)}%">${escapeHtml(this._time(time))}</span>`);
+      }
+    }
+    const chargeWindow = this._window(keys);
+    const windowText = chargeWindow.start === "--:--"
+      ? escapeHtml(t.noWindow)
+      : chargeWindow.start === t.now
+        ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
+        : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
+    const legend = t.levels.map((name, index) => `<span><i class="slot l${index}"></i>${escapeHtml(name)}</span>`).join("");
+    return `
+      <div class="ems">
+        <div class="ems-head">
+          <span class="ems-title">${escapeHtml(t.evAdvice)}</span>
+          <span class="chip l${level ?? "x"}"><i></i>${escapeHtml(this._format(advice))}</span>
+        </div>
+        ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
+        <div class="strip">${slots}</div>
+        <div class="ticks"><span class="tick first">${escapeHtml(t.now)}</span>${ticks.join("")}</div>
+        <div class="ems-foot"><span>${windowText}</span><span class="levels">${legend}</span></div>
+      </div>`;
   }
 
   /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
@@ -602,7 +696,8 @@ const STYLE = `
   .live-power { font-weight: 600; }
   .row ha-icon { --mdc-icon-size: 18px; color: var(--sc-line); }
   .art { display: flex; justify-content: center; }
-  .art svg { width: 100%; max-width: 330px; height: auto; }
+  /* No taller than the pictures of the top row. */
+  .art svg { height: 150px; width: auto; max-width: 100%; }
   .status { text-align: center; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.15em; }
   .status.charging { color: var(--sc-ok); }
   .status.connected { color: var(--sc-info); }
@@ -618,7 +713,7 @@ const STYLE = `
   .time span:first-of-type { flex: 1; }
   .clock { font-variant-numeric: tabular-nums; background: var(--card-background-color); border: 1px solid var(--sc-border); border-radius: 8px; padding: 2px 8px; }
   .foot { color: var(--secondary-text-color); font-size: 0.75em; text-align: center; }
-  .site-body { display: flex; align-items: center; gap: 10px; }
+  .site-body { display: flex; align-items: center; gap: 10px; flex: 1; }
   .site-art { flex: none; }
   .site-art svg { height: 150px; width: auto; }
   .site-data { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -634,6 +729,30 @@ const STYLE = `
   .meter i.pv { background: var(--sc-pv); }
   .meter i.battery { background: var(--sc-ok); }
   .meter i.hot { background: var(--sc-bad); }
+  .ems { border-top: 1px solid var(--divider-color); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .ems-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .ems-title { font-weight: 600; font-size: 0.9em; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--sc-border);
+    font-size: 0.85em; font-weight: 600; white-space: nowrap; background: var(--card-background-color); }
+  .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--sc-ok); }
+  .chip.l0 i, .chip.lx i { background: var(--sc-face-3); border: 1px solid var(--sc-soft); }
+  .chip.l1 i { opacity: 0.35; }
+  .chip.l2 i { opacity: 0.7; }
+  .strip { position: relative; height: 12px; border-radius: 6px; background: var(--sc-face-3); overflow: hidden; }
+  .strip .slot { position: absolute; top: 0; bottom: 0; box-shadow: inset -2px 0 0 var(--sc-tile, transparent); }
+  .slot { background: var(--sc-ok); }
+  .slot.l0, .slot.lx { background: transparent; }
+  .slot.l1 { opacity: 0.35; }
+  .slot.l2 { opacity: 0.7; }
+  .ticks { position: relative; height: 1.2em; font-size: 0.72em; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .tick { position: absolute; top: 0; transform: translateX(-50%); }
+  .tick.first { left: 0; transform: none; }
+  .ems-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.85em; }
+  .ems-foot b { font-variant-numeric: tabular-nums; }
+  .levels { display: flex; gap: 8px; font-size: 0.85em; color: var(--secondary-text-color); }
+  .levels span { display: inline-flex; align-items: center; gap: 3px; }
+  .levels i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; }
+  .levels i.l0 { background: var(--sc-face-3); }
 
   .illu { display: block; overflow: visible; filter: var(--sc-glow); }
   .illu .face { fill: var(--sc-face); stroke: var(--sc-line); stroke-width: 1.1; stroke-linejoin: round; }
