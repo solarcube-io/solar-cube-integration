@@ -561,7 +561,7 @@ class SolarCubePeriodMeterSensor(
     """
 
     _attr_should_poll = False
-    _unrecorded_attributes = frozenset({"_baseline", "_last_total", "_carried"})
+    _unrecorded_attributes = frozenset({"_baseline", "_last_total", "_carried", ATTR_KEY})
 
     def __init__(
         self,
@@ -583,6 +583,7 @@ class SolarCubePeriodMeterSensor(
         self._source_key = source_key
         self._source_unit = source_unit
         self._period = period
+        self._key = key
 
         self._baseline: float | None = None
         self._last_total: float | None = None
@@ -696,6 +697,7 @@ class SolarCubePeriodMeterSensor(
         self._value = round(max(self._convert(delta), 0.0), 5)
         self._attr_last_reset = period_start
         self._attr_extra_state_attributes = {
+            ATTR_KEY: self._key,
             "_period_key": self._period_key,
             "_baseline": self._baseline,
             "_last_total": self._last_total,

@@ -29,7 +29,13 @@ const TEXTS = {
     problem: "Problem",
     grid: "Grid",
     battery: "Battery",
-    gridBattery: "Grid connection and battery",
+    gridTitle: "Grid connection",
+    home: "House load",
+    fromPv: "PV",
+    fromBattery: "Battery",
+    fromGrid: "Grid",
+    chargersNow: "incl. chargers",
+    today: "Today",
     perPhase: "per phase",
     importing: "import",
     exporting: "export",
@@ -53,7 +59,13 @@ const TEXTS = {
     problem: "Problem",
     grid: "Sieć",
     battery: "Bateria",
-    gridBattery: "Przyłącze i bateria",
+    gridTitle: "Przyłącze",
+    home: "Obciążenie domu",
+    fromPv: "PV",
+    fromBattery: "Bateria",
+    fromGrid: "Sieć",
+    chargersNow: "w tym ładowarki",
+    today: "Dziś",
     perPhase: "na fazę",
     importing: "pobór",
     exporting: "oddawanie",
@@ -201,7 +213,10 @@ class SolarCubeEvCard extends HTMLElement {
     const smart = this._state(r.smart_charging);
     const target = smart?.attributes?.charge_power_target;
     const tone = this._chargerTone(status, problem);
-    const connectedText = connected?.state === "on" ? t.vehicleConnected : connected?.state === "off" ? t.noVehicle : "";
+    // The status already says "no vehicle"; the line below only adds a plugged-in vehicle.
+    const connectedText = connected?.state === "on" && status?.state !== "ready" ? t.vehicleConnected : "";
+    // The plan's charging window only concerns a charger Solar Cube controls.
+    const times = !smart || smart.state === "not_managed" ? { start: "—", stop: "—" } : chargeWindow;
     return `
       <section class="column">
         <div class="top">
@@ -223,8 +238,8 @@ class SolarCubeEvCard extends HTMLElement {
           <div><div class="value">${escapeHtml(this._format(smart))}${target !== null && target !== undefined && smart?.state !== "not_managed" ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._power(Number(target)).value)} ${this._power(Number(target)).unit}</span>` : ""}</div>
           <div class="label">${escapeHtml(t.smart)}</div></div>
         </div>
-        <div class="row time"><ha-icon icon="mdi:timer-play-outline"></ha-icon><span>${escapeHtml(t.start)}</span><span class="clock">${escapeHtml(chargeWindow.start)}</span></div>
-        <div class="row time"><ha-icon icon="mdi:timer-stop-outline"></ha-icon><span>${escapeHtml(t.stop)}</span><span class="clock">${escapeHtml(chargeWindow.stop)}</span></div>
+        <div class="row time"><ha-icon icon="mdi:timer-play-outline"></ha-icon><span>${escapeHtml(t.start)}</span><span class="clock">${escapeHtml(times.start)}</span></div>
+        <div class="row time"><ha-icon icon="mdi:timer-stop-outline"></ha-icon><span>${escapeHtml(t.stop)}</span><span class="clock">${escapeHtml(times.stop)}</span></div>
         <div class="foot">${escapeHtml(t.total)} ${total === null ? "--" : total.toFixed(1)} kWh · ${escapeHtml(t.limit)} ${limit.value} ${limit.unit}</div>
       </section>`;
   }
@@ -270,7 +285,7 @@ class SolarCubeEvCard extends HTMLElement {
     return `<svg viewBox="0 12 80 186" class="arcs" aria-hidden="true">${arcs.join("")}</svg>`;
   }
 
-  _siteColumn(keys) {
+  _gridCard(keys) {
     const t = this._t;
     const grid = num(this._state(keys.grid_active_power));
     const gridText = this._power(grid);
@@ -279,6 +294,23 @@ class SolarCubeEvCard extends HTMLElement {
     const phases = phasePowers
       .map((watts, index) => `L${index + 1} ${watts === null ? "--" : (Math.abs(watts) / NOMINAL_VOLTAGE).toFixed(1)} A`)
       .join(" · ");
+    return `
+      <section class="column site">
+        <div class="top"><div class="name"><ha-icon icon="mdi:transmission-tower"></ha-icon><span>${escapeHtml(t.gridTitle)}</span></div></div>
+        <div class="grid-block">
+          ${this._phaseArcs(phasePowers, limit)}
+          <div class="grid-value">
+            <div class="big-power">${gridText.value}<span class="unit">${gridText.unit}</span></div>
+            <div class="label">${grid === null ? "" : escapeHtml(grid >= 0 ? t.importing : t.exporting)}</div>
+            <div class="label">${escapeHtml(phases)}</div>
+            <div class="label">${limit === null ? "" : `${escapeHtml(t.limit)} ${limit.toFixed(0)} A ${escapeHtml(t.perPhase)}`}</div>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  _batteryCard(keys) {
+    const t = this._t;
     const soc = num(this._state(keys.ess_soc));
     const voltage = num(this._state(keys.battery_voltage));
     const essWatts = num(this._state(keys.ess_active_power)); // discharge positive
@@ -288,23 +320,13 @@ class SolarCubeEvCard extends HTMLElement {
     const socShare = soc === null ? 0 : Math.max(0, Math.min(100, soc)) / 100;
     return `
       <section class="column site">
-        <div class="top"><div class="name"><ha-icon icon="mdi:home-lightning-bolt-outline"></ha-icon><span>${escapeHtml(t.gridBattery)}</span></div></div>
-        <div class="grid-block">
-          ${this._phaseArcs(phasePowers, limit)}
-          <div class="grid-value">
-            <div class="big-power"><ha-icon icon="mdi:transmission-tower"></ha-icon>${gridText.value}<span class="unit">${gridText.unit}</span></div>
-            <div class="label">${grid === null ? "" : escapeHtml(grid >= 0 ? t.importing : t.exporting)}</div>
-            <div class="label">${escapeHtml(phases)}</div>
-            <div class="label">${limit === null ? "" : `${escapeHtml(t.limit)} ${limit.toFixed(0)} A ${escapeHtml(t.perPhase)}`}</div>
-          </div>
-        </div>
+        <div class="top"><div class="name"><ha-icon icon="mdi:home-battery-outline"></ha-icon><span>${escapeHtml(t.battery)}</span></div></div>
         <div class="battery">
           <svg viewBox="0 0 120 120" aria-hidden="true">
             <circle cx="60" cy="60" r="52" class="ring-track"/>
             <circle cx="60" cy="60" r="52" class="ring-fill" stroke-dasharray="${(circumference * socShare).toFixed(1)} ${circumference.toFixed(1)}" transform="rotate(-90 60 60)"/>
           </svg>
           <div class="battery-text">
-            <div><ha-icon icon="mdi:battery-outline"></ha-icon> ${escapeHtml(t.battery)}</div>
             <div class="soc">${soc === null ? "--" : Math.round(soc)}<span class="unit">%</span></div>
             <div class="label">${voltage === null ? "--" : voltage.toFixed(0)} V</div>
             <div class="label">${escapeHtml(essDirection)}${essPower.value} ${essPower.unit}</div>
@@ -313,21 +335,60 @@ class SolarCubeEvCard extends HTMLElement {
       </section>`;
   }
 
+  /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
+  _homeCard(keys, chargers) {
+    const t = this._t;
+    const home = num(this._state(keys.consumption_active_power));
+    const homeText = this._power(home);
+    const pv = Math.max(0, num(this._state(keys.pv_active_power)) || 0);
+    const ess = Math.max(0, num(this._state(keys.ess_active_power)) || 0);
+    const grid = Math.max(0, num(this._state(keys.grid_active_power)) || 0);
+    const total = pv + ess + grid;
+    const parts = [
+      ["pv", t.fromPv, pv],
+      ["battery", t.fromBattery, ess],
+      ["grid", t.fromGrid, grid],
+    ];
+    const bar = total > 0
+      ? parts.filter(([, , watts]) => watts > 0).map(([cls, , watts]) => `<span class="seg ${cls}" style="flex:${watts}"></span>`).join("")
+      : `<span class="seg empty" style="flex:1"></span>`;
+    const legend = parts
+      .map(([cls, label, watts]) => `<div><span class="dot ${cls}"></span>${escapeHtml(label)} <b>${this._power(watts).value} ${this._power(watts).unit}</b></div>`)
+      .join("");
+    const evWatts = chargers.reduce((sum, charger) => sum + (num(this._state(charger.roles.power)) || 0), 0);
+    const today = num(this._state(keys.daily_consumption_energy));
+    return `
+      <section class="column site">
+        <div class="top"><div class="name"><ha-icon icon="mdi:home-lightning-bolt-outline"></ha-icon><span>${escapeHtml(t.home)}</span></div></div>
+        <div class="home-value">
+          <div class="big-power"><ha-icon icon="mdi:home-outline"></ha-icon>${homeText.value}<span class="unit">${homeText.unit}</span></div>
+          ${evWatts > 0 ? `<div class="label">${escapeHtml(t.chargersNow)} ${this._power(evWatts).value} ${this._power(evWatts).unit}</div>` : ""}
+        </div>
+        <div class="bar">${bar}</div>
+        <div class="legend">${legend}</div>
+        <div class="foot">${escapeHtml(t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
+      </section>`;
+  }
+
   _render() {
     if (!this._hass || !this._config) return;
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     const { chargers, keys } = this._discover();
     const chargeWindow = this._window(keys);
+    // Top row: grid, battery, house; the chargers below, one per column.
+    const site = this._gridCard(keys) + this._batteryCard(keys) + this._homeCard(keys, chargers);
     const columns = chargers.length
       ? chargers.map((charger) => this._chargerColumn(charger, chargeWindow)).join("")
-      : `<section class="column empty">${escapeHtml(this._t.noChargers)}</section>`;
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="columns">${columns}${this._siteColumn(keys)}</div></ha-card>`;
+      : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="columns">${site}${columns}</div></ha-card>`;
   }
 }
 
 const STYLE = `
   ha-card { display: block; padding: 12px; background: var(--ha-card-background, var(--card-background-color)); }
-  .columns { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .columns { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .columns { grid-template-columns: 1fr; } }
+  .wide { grid-column: 1 / -1; }
   .column { border-radius: 14px; padding: 14px; background: var(--secondary-background-color); color: var(--primary-text-color); display: flex; flex-direction: column; gap: 10px; }
   .column.empty { color: var(--secondary-text-color); justify-content: center; text-align: center; min-height: 200px; }
   .top { display: flex; justify-content: space-between; align-items: flex-start; }
@@ -374,6 +435,17 @@ const STYLE = `
   .ring-fill { fill: none; stroke: var(--success-color, #43a047); stroke-width: 8; stroke-linecap: round; }
   .battery-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   .soc { font-size: 2.4em; font-weight: 300; }
+  .site { min-height: 230px; }
+  .home-value { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; margin-top: 10px; }
+  .seg.pv, .dot.pv { background: #f2c94c; }
+  .seg.battery, .dot.battery { background: var(--success-color, #43a047); }
+  .seg.grid, .dot.grid { background: #4a7fd0; }
+  .seg.empty { background: var(--divider-color); }
+  .legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 0.85em; color: var(--secondary-text-color); }
+  .legend b { color: var(--primary-text-color); font-weight: 600; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+  .battery svg { width: 170px; height: 170px; }
 `;
 
 if (!customElements.get("solar-cube-ev-card")) {
