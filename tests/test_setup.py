@@ -15,6 +15,7 @@ from custom_components.solar_cube.const import (
     CONF_RUN_FRONTEND_INSTALLER,
     DATA_ENTRIES,
     DOMAIN,
+    OPT_FRONTEND_DEPS_REVISION,
     OPT_ORPHAN_CLEANUP_DONE,
 )
 
@@ -317,3 +318,41 @@ class TestFrontendInstallerNeverRunsUnderTest:
         assert "install_frontend_deps.sh" in " ".join(
             str(a) for a in spawn.call_args[0]
         )
+
+
+class TestCardsInstalledAgainAfterAnUpgrade:
+    """A release that pins other card versions installs them without the user
+    ticking the installer option again (it is a one-shot)."""
+
+    async def _setup(self, hass, mock_api, *, outdated: bool) -> MockConfigEntry:
+        from custom_components import solar_cube
+
+        entry = MockConfigEntry(
+            domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=ENTRY_DATA
+        )
+        entry.add_to_hass(hass)
+        with patch.object(solar_cube, "_frontend_cards_outdated", return_value=outdated):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+        return entry
+
+    async def test_outdated_cards_are_installed_again(
+        self, hass, mock_api, no_frontend_installer
+    ) -> None:
+        from custom_components import solar_cube
+
+        entry = await self._setup(hass, mock_api, outdated=True)
+
+        no_frontend_installer.assert_awaited_once()
+        assert (
+            entry.options[OPT_FRONTEND_DEPS_REVISION]
+            == solar_cube._frontend_deps_revision()
+        )
+
+    async def test_current_cards_are_left_alone(
+        self, hass, mock_api, no_frontend_installer
+    ) -> None:
+        entry = await self._setup(hass, mock_api, outdated=False)
+
+        no_frontend_installer.assert_not_awaited()
+        assert OPT_FRONTEND_DEPS_REVISION not in entry.options

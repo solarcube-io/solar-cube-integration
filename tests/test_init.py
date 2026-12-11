@@ -187,6 +187,57 @@ class TestEnergyDashboard:
         assert await solar_cube._async_configure_energy_dashboard(hass) is False
         assert (storage / "energy").read_text() == "{ not json"
 
+    async def test_the_store_takes_the_template_version_so_ha_migrates_it(
+        self, hass, config_dir, template
+    ) -> None:
+        """Regression: Home Assistant 2026.12 (store 1.5) replaced the grid's
+        flow_from/flow_to lists. Writing the template's old-format sources under
+        1.5 left them unmigrated and broke the Energy dashboard."""
+        (template / "energy.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "minor_version": 2,
+                    "data": {"energy_sources": [{"type": "grid", "flow_from": []}]},
+                }
+            )
+        )
+        storage = config_dir / ".storage"
+        storage.mkdir(parents=True)
+        (storage / "energy").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "minor_version": 5,
+                    "key": "energy",
+                    "data": {
+                        "energy_sources": [{"type": "grid", "stat_energy_from": "x"}],
+                        "device_consumption": [{"stat_consumption": "sensor.x"}],
+                    },
+                }
+            )
+        )
+
+        assert await solar_cube._async_configure_energy_dashboard(hass) is True
+
+        stored = json.loads((storage / "energy").read_text())
+        assert (stored["version"], stored["minor_version"]) == (1, 2)
+        assert stored["data"]["energy_sources"] == [{"type": "grid", "flow_from": []}]
+        assert stored["data"]["device_consumption"] == [
+            {"stat_consumption": "sensor.x"}
+        ]
+
+    async def test_a_newer_major_version_is_left_alone(
+        self, hass, config_dir, template
+    ) -> None:
+        storage = config_dir / ".storage"
+        storage.mkdir(parents=True)
+        original = json.dumps({"version": 2, "minor_version": 1, "data": {}})
+        (storage / "energy").write_text(original)
+
+        assert await solar_cube._async_configure_energy_dashboard(hass) is False
+        assert (storage / "energy").read_text() == original
+
 
 class TestDomainDataLayout:
     def test_entries_live_under_their_own_key(self, hass) -> None:
@@ -333,3 +384,60 @@ class TestInstallerRetry:
         assert entry.options[CONF_RUN_FRONTEND_INSTALLER] is False
         notify.assert_not_called()
         restart.assert_called_once()
+
+    async def test_success_remembers_which_installer_ran(self, hass, entry) -> None:
+        from custom_components.solar_cube.const import OPT_FRONTEND_DEPS_REVISION
+
+        with (
+            patch.object(
+                solar_cube, "_async_run_frontend_installer", return_value=(0, "", "")
+            ),
+            patch.object(solar_cube, "_report_restart_required"),
+        ):
+            await solar_cube._async_run_installer_once(hass, entry)
+
+        assert (
+            entry.options[OPT_FRONTEND_DEPS_REVISION]
+            == solar_cube._frontend_deps_revision()
+        )
+
+
+class TestFrontendCardsOutdated:
+    @pytest.fixture
+    def resources(self, config_dir: Path):
+        storage = config_dir / ".storage"
+        storage.mkdir(parents=True)
+
+        def write(*urls: str) -> None:
+            items = [{"id": i, "type": "module", "url": u} for i, u in enumerate(urls)]
+            (storage / "lovelace_resources").write_text(
+                json.dumps({"data": {"items": items}})
+            )
+
+        return write
+
+    def test_cards_from_an_older_installer_are_outdated(
+        self, config_dir, resources
+    ) -> None:
+        resources("/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.2.1")
+        assert solar_cube._frontend_cards_outdated(str(config_dir), None) is True
+        assert solar_cube._frontend_cards_outdated(str(config_dir), "0ld") is True
+
+    def test_cards_from_this_installer_are_current(self, config_dir, resources) -> None:
+        resources("/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.4.1")
+        revision = solar_cube._frontend_deps_revision()
+        assert solar_cube._frontend_cards_outdated(str(config_dir), revision) is False
+
+    def test_cards_managed_elsewhere_are_not_touched(
+        self, config_dir, resources
+    ) -> None:
+        resources("/hacsfiles/apexcharts-card/apexcharts-card.js")
+        assert solar_cube._frontend_cards_outdated(str(config_dir), None) is False
+
+    def test_no_resource_store(self, config_dir) -> None:
+        assert solar_cube._frontend_cards_outdated(str(config_dir), None) is False
+
+    def test_the_revision_follows_the_installer_files(self) -> None:
+        for name in solar_cube.FRONTEND_INSTALLER_FILES:
+            assert (solar_cube.TOOLS_DIR / name).is_file()
+        assert len(solar_cube._frontend_deps_revision()) == 16

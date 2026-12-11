@@ -35,6 +35,7 @@ from .const import (
     DOMAIN,
     ISSUE_DASHBOARDS_OUTDATED,
     ISSUE_RESTART_REQUIRED,
+    OPT_FRONTEND_DEPS_REVISION,
     OPT_ORPHAN_CLEANUP_DONE,
     OPT_SEEDED_DASHBOARDS,
     OPT_STORAGE_DASHBOARDS_IMPORTED,
@@ -136,11 +137,41 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+TOOLS_DIR = Path(__file__).parent / "tools"
+# Everything that decides which cards are installed and how they are registered.
+FRONTEND_INSTALLER_FILES = ("install_frontend_deps.sh", "lovelace_resources.py")
+
+
+def _frontend_deps_revision() -> str:
+    """Return the fingerprint of the bundled card installer."""
+
+    digest = hashlib.sha256()
+    for name in FRONTEND_INSTALLER_FILES:
+        digest.update((TOOLS_DIR / name).read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _frontend_cards_outdated(config_dir: str, installed_revision: str | None) -> bool:
+    """Whether the cards this integration installed come from another installer.
+
+    Only when the dashboard resources load them from /local/solar_cube/: someone
+    who manages the cards through HACS never gets them installed behind their back.
+    """
+
+    if installed_revision == _frontend_deps_revision():
+        return False
+    resources = Path(config_dir) / ".storage" / "lovelace_resources"
+    try:
+        return "/local/solar_cube/" in resources.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
 async def _async_run_frontend_installer(
     hass: HomeAssistant,
 ) -> tuple[int, str, str]:
     """Run the bundled installer hook script inside the HA environment."""
-    script_path = Path(__file__).parent / "tools" / "install_frontend_deps.sh"
+    script_path = TOOLS_DIR / "install_frontend_deps.sh"
 
     if not await hass.async_add_executor_job(script_path.exists):
         return (127, "", f"Missing installer script: {script_path}")
@@ -214,6 +245,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     installer_selected = bool(
         config.get(CONF_RUN_FRONTEND_INSTALLER, DEFAULT_RUN_FRONTEND_INSTALLER)
     )
+    if not installer_selected and await hass.async_add_executor_job(
+        _frontend_cards_outdated,
+        hass.config.config_dir,
+        entry.options.get(OPT_FRONTEND_DEPS_REVISION),
+    ):
+        # Cards pinned by an older release (e.g. ones that no longer work with
+        # this Home Assistant): install the ones this release pins.
+        LOGGER.info("The pinned dashboard cards changed; installing them again")
+        installer_selected = True
     restart_needed = False
 
     # Optional: run the local installer hook once, then flip the flag off.
@@ -301,8 +341,14 @@ async def _async_run_installer_once(
         )
         return
 
-    # Succeeded: disable the one-shot flag so it does not re-run every restart.
-    _apply_one_shot_options(hass, entry, {CONF_RUN_FRONTEND_INSTALLER: False})
+    # Succeeded: disable the one-shot flag so it does not re-run every restart,
+    # and remember which installer did it.
+    revision = await hass.async_add_executor_job(_frontend_deps_revision)
+    _apply_one_shot_options(
+        hass,
+        entry,
+        {CONF_RUN_FRONTEND_INSTALLER: False, OPT_FRONTEND_DEPS_REVISION: revision},
+    )
 
     # Request a restart as the final step of the installation sequence.
     # Some Lovelace/dashboard pieces only fully settle after a restart.
@@ -477,13 +523,19 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
 
     Uses the bundled ``dashboards/energy.json`` template and merges it into the
     existing Energy store, preserving unrelated fields.
+
+    The store is written with the template's version, because the sources are in
+    the template's format: Home Assistant then migrates them to its own (2026.12
+    replaced the grid's flow_from/flow_to lists). Keeping the store's newer
+    version would make it read old-format sources as current ones and break the
+    Energy dashboard. Its migrations leave already-current fields as they are.
     """
 
     storage_dir = Path(hass.config.config_dir) / ".storage"
     storage_path = storage_dir / "energy"
     template_path = PACKAGED_DASHBOARDS_DIR / "energy.json"
 
-    def _load_template_data() -> dict[str, Any] | None:
+    def _load_template() -> dict[str, Any] | None:
         if not template_path.exists():
             LOGGER.warning("Energy dashboard template missing: %s", template_path)
             return None
@@ -496,12 +548,14 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
             LOGGER.warning("Invalid JSON in energy template %s: %s", template_path, err)
             return None
 
-        data = template.get("data")
-        return data if isinstance(data, dict) else None
+        return template if isinstance(template.get("data"), dict) else None
 
-    template_data = await hass.async_add_executor_job(_load_template_data)
-    if not template_data:
+    template = await hass.async_add_executor_job(_load_template)
+    if not template or not template["data"]:
         return False
+    template_data: dict[str, Any] = template["data"]
+    template_version = int(template.get("version", 1))
+    template_minor_version = int(template.get("minor_version", 1))
 
     def _read_modify_write() -> bool:
         try:
@@ -526,6 +580,17 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
         if not isinstance(existing, dict):
             existing = {}
 
+        if int(existing.get("version", template_version)) > template_version:
+            # A major version Home Assistant cannot migrate the template into.
+            LOGGER.warning(
+                "Energy store %s is version %s, newer than the template's %s; "
+                "leaving it alone",
+                storage_path,
+                existing.get("version"),
+                template_version,
+            )
+            return False
+
         current_data = existing.get("data")
         if not isinstance(current_data, dict):
             current_data = {}
@@ -546,10 +611,8 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
             return False
 
         out = dict(existing)
-        # Preserve existing version/minor_version if present; otherwise use template defaults.
-        out.setdefault("version", 1)
-        # Home Assistant's Energy store commonly uses minor_version 2.
-        out.setdefault("minor_version", 2)
+        out["version"] = template_version
+        out["minor_version"] = template_minor_version
         out["key"] = "energy"
         out["data"] = new_data
 

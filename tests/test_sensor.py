@@ -218,24 +218,14 @@ class TestPeriodMeter:
             assert meter.native_value == 3.0
         assert (meter._baseline, meter._last_total, meter._carried) == snapshot
 
-    @freeze_time("2026-03-01 12:00:00")
-    async def test_state_survives_a_restart_within_the_same_period(self) -> None:
-        period_key = dt_util.now().replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ).isoformat()
-        restored = MagicMock()
-        restored.attributes = {
-            "_period_key": period_key,
-            "_baseline": 1000.0,
-            "_last_total": 4000.0,
-            "_carried": 2000.0,
-        }
-
-        coordinator = StubCoordinator({"pv_active_energy": 6000.0})
-        meter = make_meter(coordinator)
+    @staticmethod
+    async def _restart(meter, *, extra=None, last_state=None) -> None:
         with (
             patch.object(
-                SolarCubePeriodMeterSensor, "async_get_last_state", return_value=restored
+                SolarCubePeriodMeterSensor, "async_get_last_extra_data", return_value=extra
+            ),
+            patch.object(
+                SolarCubePeriodMeterSensor, "async_get_last_state", return_value=last_state
             ),
             patch(
                 "homeassistant.helpers.update_coordinator.CoordinatorEntity"
@@ -247,8 +237,75 @@ class TestPeriodMeter:
         ):
             await meter.async_added_to_hass()
 
+    @freeze_time("2026-03-01 12:00:00")
+    async def test_state_survives_a_restart_within_the_same_period(self) -> None:
+        coordinator = StubCoordinator({"pv_active_energy": 1000.0})
+        before = make_meter(coordinator)
+        before._recalculate()
+        coordinator.data = {"pv_active_energy": 4000.0}
+        before._recalculate()
+        stored = before.extra_restore_state_data.as_dict()
+
+        coordinator.data = {"pv_active_energy": 6000.0}
+        after = make_meter(coordinator)
+        extra = MagicMock()
+        extra.as_dict.return_value = stored
+        await self._restart(after, extra=extra)
+
+        # (6000 - 1000) Wh since the start of the day -> 5 kWh
+        assert after.native_value == 5.0
+
+    @freeze_time("2026-03-01 12:00:00")
+    async def test_a_restart_while_unavailable_keeps_the_period(self) -> None:
+        """Regression: an InfluxDB timeout made the entity unavailable, the state
+        Home Assistant stored at shutdown had no attributes, and the daily PV
+        energy started again from zero in the middle of the day."""
+        period_key = dt_util.now().replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
+        extra = MagicMock()
+        extra.as_dict.return_value = {
+            "period_key": period_key,
+            "baseline": 1000.0,
+            "last_total": 4000.0,
+            "carried": 2000.0,
+        }
+        unavailable = MagicMock()
+        unavailable.state = "unavailable"
+        unavailable.attributes = {}
+
+        meter = make_meter(StubCoordinator({"pv_active_energy": 6000.0}))
+        await self._restart(meter, extra=extra, last_state=unavailable)
+
         # (2000 Wh carried + (6000 - 1000) Wh) -> 7 kWh
         assert meter.native_value == 7.0
+
+    @freeze_time("2026-03-01 12:00:00")
+    async def test_an_upgrade_reads_the_state_attributes_of_older_versions(
+        self,
+    ) -> None:
+        period_key = dt_util.now().replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
+        restored = MagicMock()
+        restored.attributes = {
+            "_period_key": period_key,
+            "_baseline": 1000.0,
+            "_last_total": 4000.0,
+            "_carried": 2000.0,
+        }
+
+        meter = make_meter(StubCoordinator({"pv_active_energy": 6000.0}))
+        await self._restart(meter, last_state=restored)
+
+        # (2000 Wh carried + (6000 - 1000) Wh) -> 7 kWh
+        assert meter.native_value == 7.0
+
+    @freeze_time("2026-03-01 12:00:00")
+    async def test_a_first_start_begins_at_zero(self) -> None:
+        meter = make_meter(StubCoordinator({"pv_active_energy": 6000.0}))
+        await self._restart(meter)
+        assert meter.native_value == 0.0
 
     @freeze_time("2026-03-04 12:00:00")  # a Wednesday
     def test_weekly_period_starts_on_sunday(self) -> None:

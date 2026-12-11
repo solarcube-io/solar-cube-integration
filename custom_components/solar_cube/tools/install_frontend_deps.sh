@@ -6,6 +6,7 @@ warn() { printf '%s\n' "WARN: $*" >&2; }
 err() { printf '%s\n' "ERROR: $*" >&2; }
 
 CONFIG_DIR="${CONFIG_DIR:-/config}"
+TOOLS_DIR="$(cd "$(dirname "$0")" && pwd)"
 COMMUNITY_DIR="$CONFIG_DIR/www/solar_cube"
 TMP_DIR="${TMPDIR:-/tmp}/solar_cube_frontend_deps"
 
@@ -379,7 +380,7 @@ add_resource "$url"
 url="$(install_release "mlamberts78/weather-chart-card" "V2.4.11" "weather-chart-card" 'weather-chart-card.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
 add_resource "$url"
 
-url="$(install_release "flixlix/energy-flow-card-plus" "v0.1.2.1" "energy-flow-card-plus" 'energy-flow-card-plus.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
+url="$(install_release "flixlix/energy-flow-card-plus" "v0.5.1" "energy-flow-card-plus" 'energy-flow-card-plus.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
 add_resource "$url"
 
 url="$(install_release "SpangleLabs/history-explorer-card" "v1.0.54" "history-explorer-card" 'history-explorer-card.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
@@ -394,10 +395,10 @@ add_resource "$url"
 url="$(install_release "MrBartusek/MeteoalarmCard" "v2.7.2" "meteoalarm-card" 'meteoalarm.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
 add_resource "$url"
 
-url="$(install_release "flixlix/energy-period-selector-plus" "v0.2.3" "energy-period-selector-plus" 'energy-period-selector-plus.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
+url="$(install_release "flixlix/energy-period-selector-plus" "v0.3.2" "energy-period-selector-plus" 'energy-period-selector-plus.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
 add_resource "$url"
 
-url="$(install_release "zeronounours/lovelace-energy-entity-row" "v1.2.0" "energy-entity-row" 'energy-entity-row.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
+url="$(install_release "zeronounours/lovelace-energy-entity-row" "v1.2.1" "energy-entity-row" 'energy-entity-row.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
 add_resource "$url"
 
 url="$(install_release "RomRider/apexcharts-card" "v2.2.3" "apexcharts-card" 'apexcharts-card.*\\.js(\\.gz)?$')" || { failures=$((failures+1)); url=""; }
@@ -478,141 +479,7 @@ fi
 if [ -n "$storage_file" ] && [ -n "$resource_urls" ]; then
    log ""
    log "Attempting to auto-add resources in: $storage_file"
-   if RESOURCE_URLS="$resource_urls" py - "$storage_file" <<'PY'
-import json
-import os
-import sys
-import tempfile
-import time
-import uuid
-
-storage_path = sys.argv[1]
-raw_urls_env = os.environ.get("RESOURCE_URLS", "")
-raw_urls_env = raw_urls_env.replace("\\n", "\n")
-urls = [line.strip() for line in raw_urls_env.splitlines() if line.strip()]
-
-with open(storage_path, "r", encoding="utf-8") as f:
-   raw = f.read()
-data = json.loads(raw) if raw.strip() else {}
-
-items = None
-container = None
-items_key = None
-
-if isinstance(data, dict):
-   d = data.get("data")
-   if isinstance(d, dict) and isinstance(d.get("items"), list):
-      container = d
-      items_key = "items"
-      items = d["items"]
-   elif isinstance(d, list):
-      container = data
-      items_key = "data"
-      items = d
-   elif isinstance(data.get("items"), list):
-      container = data
-      items_key = "items"
-      items = data["items"]
-
-if items is None:
-   raise SystemExit("Unsupported lovelace_resources format; leaving manual steps")
-
-existing_urls = set()
-existing_ids_int = []
-
-def split_maybe_multi_url(value: str) -> list[str]:
-   # Handle both real newlines and literal "\\n" sequences.
-   text = value.replace("\\n", "\n")
-   parts = [p.strip() for p in text.splitlines() if p.strip()]
-   return parts or [value]
-
-changed = False
-repair_urls: list[str] = []
-
-# Repair any existing broken entries where a single "url" contains multiple URLs.
-repaired_items = []
-for it in items:
-   if not isinstance(it, dict):
-      repaired_items.append(it)
-      continue
-
-   u = it.get("url")
-   i = it.get("id")
-   if isinstance(i, int):
-      existing_ids_int.append(i)
-
-   if isinstance(u, str) and ("\n" in u or "\\n" in u):
-      parts = split_maybe_multi_url(u)
-      # Drop the broken multi-url entry; we'll recreate per-URL items below.
-      changed = True
-      for part in parts:
-         repair_urls.append(part)
-      continue
-
-   if isinstance(u, str):
-      existing_urls.add(u)
-   repaired_items.append(it)
-
-items[:] = repaired_items
-
-use_int_ids = len(existing_ids_int) > 0
-next_int_id = (max(existing_ids_int) + 1) if existing_ids_int else 1
-
-added = 0
-
-def alloc_id():
-   global next_int_id
-   if use_int_ids:
-      rid = next_int_id
-      next_int_id += 1
-      return rid
-   return uuid.uuid4().hex
-
-# First, apply repairs for URLs found inside broken entries.
-for url in repair_urls:
-   if url in existing_urls:
-      continue
-   items.append({"id": alloc_id(), "type": "module", "url": url})
-   existing_urls.add(url)
-   added += 1
-
-for url in urls:
-   if url in existing_urls:
-      continue
-   items.append({"id": alloc_id(), "type": "module", "url": url})
-   existing_urls.add(url)
-   added += 1
-
-if urls and added == 0:
-   # No-op; keep file as-is.
-   pass
-
-if added or changed:
-   backup_path = f"{storage_path}.bak.{int(time.time())}"
-   with open(backup_path, "w", encoding="utf-8") as f:
-      f.write(raw)
-
-   dir_name = os.path.dirname(storage_path)
-   fd, tmp_path = tempfile.mkstemp(dir=dir_name, prefix=".lovelace_resources.", suffix=".tmp")
-   try:
-      with os.fdopen(fd, "w", encoding="utf-8") as f:
-         json.dump(data, f, ensure_ascii=False, indent=2)
-         f.write("\n")
-      os.replace(tmp_path, storage_path)
-   finally:
-      try:
-         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-      except OSError:
-         pass
-
-if changed and added:
-   print(f"Repaired resources file and added {added} resource(s)")
-elif changed:
-   print("Repaired resources file")
-else:
-   print(f"Added {added} resource(s)")
-PY
+   if RESOURCE_URLS="$resource_urls" py "$TOOLS_DIR/lovelace_resources.py" "$storage_file"
    then
    log "Auto-add completed. If cards still don’t load, restart Home Assistant and hard refresh the browser."
    else
