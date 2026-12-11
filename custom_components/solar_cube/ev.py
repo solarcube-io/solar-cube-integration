@@ -177,7 +177,8 @@ class SolarCubeEvChargerEntity(CoordinatorEntity[SolarCubeEvCoordinator]):
             name=f"{title} Charger {number}",
             manufacturer="Solar Cube",
             model="EV charger",
-            via_device=(DOMAIN, unique_id_prefix),
+            # No via_device: Home Assistant 2026.12 deprecates it for via_device_id,
+            # which older versions do not know, and the link is only cosmetic.
         )
 
     @property

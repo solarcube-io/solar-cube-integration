@@ -294,13 +294,11 @@ class TestEntities:
         assert limit.state == "23.2"
         assert limit.attributes["solar_cube_key"] == "ev_phase_limit"
 
-        # One device per charger, below the Solar Cube device.
+        # One device per charger, not linked through via_device (deprecated in 2026.12).
         devices = dr.async_get(hass)
         charger_device = devices.async_get_device(identifiers={(DOMAIN, f"{DOMAIN}_evcs1")})
         assert charger_device.name == "Solar Cube Charger 2"
-        assert charger_device.via_device_id == devices.async_get_device(
-            identifiers={(DOMAIN, DOMAIN)}
-        ).id
+        assert charger_device.via_device_id is None
 
     async def test_a_site_without_chargers_gets_no_ev_entities(self, hass) -> None:
         entry = await self._setup(
