@@ -27,6 +27,7 @@ from custom_components.solar_cube.const import (
 )
 from custom_components.solar_cube.coordinator import (
     SolarCubeEvCoordinator,
+    chargers_in_grid_meter,
     phase_limit_amps,
 )
 from custom_components.solar_cube.ev import (
@@ -208,6 +209,22 @@ class TestHelpers:
     def test_phase_limit(self, configured, profile_kw, expected) -> None:
         assert phase_limit_amps(configured, profile_kw) == expected
 
+    @pytest.mark.parametrize(
+        ("configured", "profile_value", "expected"),
+        [
+            ("auto", False, False),
+            ("auto", "False", False),
+            ("auto", True, True),
+            # Like hems_agent: without the setting the meter measures the chargers.
+            ("auto", None, True),
+            (None, False, False),
+            ("yes", False, True),
+            ("no", True, False),
+        ],
+    )
+    def test_chargers_in_grid_meter(self, configured, profile_value, expected) -> None:
+        assert chargers_in_grid_meter(configured, profile_value) is expected
+
 
 class TestCoordinator:
     @pytest.fixture
@@ -224,8 +241,16 @@ class TestCoordinator:
         assert set(data["chargers"]) == {"evcs0", "evcs1"}
         assert data["phase_limit_a"] == 23.2
         assert coordinator.update_interval == EV_UPDATE_INTERVAL
+        assert data["chargers_in_grid_meter"] is True
         kwargs = coordinator.api.async_query_last_batch.call_args.kwargs
         assert (kwargs["bucket"], kwargs["measurement"]) == ("profile", "device_profile")
+        assert "cfg.flex_advice.ev.in_grid_meter" in kwargs["fields"]
+
+    async def test_chargers_outside_the_grid_meter_from_the_profile(self, coordinator) -> None:
+        coordinator.api.async_query_last_batch = AsyncMock(
+            return_value={"grid_max_power_kw": 16.0, "cfg.flex_advice.ev.in_grid_meter": False}
+        )
+        assert (await coordinator._async_fetch())["chargers_in_grid_meter"] is False
 
     async def test_the_profile_is_read_rarely(self, coordinator) -> None:
         await coordinator._async_fetch()
@@ -293,6 +318,7 @@ class TestEntities:
         limit = hass.states.get("sensor.solar_cube_ev_phase_limit")
         assert limit.state == "23.2"
         assert limit.attributes["solar_cube_key"] == "ev_phase_limit"
+        assert limit.attributes["chargers_in_grid_meter"] is True
 
         # One device per charger, not linked through via_device (deprecated in 2026.12).
         devices = dr.async_get(hass)

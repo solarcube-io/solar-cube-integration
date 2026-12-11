@@ -23,6 +23,7 @@ from custom_components.solar_cube.load_advice import (
     decode_reasons,
     is_recommended,
     next_change,
+    recommended_since,
     slot_level,
     upcoming,
 )
@@ -115,7 +116,7 @@ class TestApi:
 
         flux = query.await_args.args[0]
         assert 'from(bucket: "my-agents")' in flux
-        assert "range(start: -30m, stop: 32h)" in flux
+        assert "range(start: -12h, stop: 32h)" in flux
         for field in ADVICE_FIELDS:
             assert f'"{field}"' in flux
 
@@ -194,6 +195,21 @@ class TestHelpers:
         assert next_change(PLAN, T0 + timedelta(minutes=65), slot_level) is None
         assert next_change(PLAN, T0 + timedelta(hours=3), slot_level) is None
 
+    @pytest.mark.parametrize(
+        ("minutes", "expected"),
+        [
+            (5, T0),  # 10:00, the slot before (09:45) is level 0
+            (35, T0),  # 10:30 level 2, recommended since 10:00 (level 3)
+            (50, None),  # 10:45 level 1: no recommended period in progress
+        ],
+    )
+    def test_recommended_since(self, minutes, expected) -> None:
+        assert recommended_since(PLAN, T0 + timedelta(minutes=minutes)) == expected
+
+    def test_recommended_since_stops_at_a_gap(self) -> None:
+        plan = [slot(0, 2), slot(30, 3)]
+        assert recommended_since(plan, T0 + timedelta(minutes=35)) == T0 + timedelta(minutes=30)
+
     def test_upcoming_is_run_length_encoded_from_the_slot_in_progress(self) -> None:
         runs = upcoming(PLAN, T0 + timedelta(minutes=5))
         assert runs == [
@@ -264,6 +280,7 @@ class TestEntities:
             "next_change": "2026-12-01T10:30:00+00:00",
             "next_level": 2,
             "upcoming": upcoming(PLAN, dt_util.now()),
+            "recommended_since": "2026-12-01T10:00:00+00:00",
             "solar_cube_key": "ev_charge_advice",
         }
         assert cost.native_value == 0.1234

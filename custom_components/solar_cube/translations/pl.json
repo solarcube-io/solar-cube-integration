@@ -56,7 +56,8 @@
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
           "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)",
           "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
-          "ev_phase_limit_a": "Panel EV: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)"
+          "ev_phase_limit_a": "Panel EV: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)",
+          "ev_chargers_in_grid_meter": "Panel EV: ładowarki są objęte licznikiem przyłącza"
         }
       }
     },
@@ -138,6 +139,15 @@
     "dashboards_outdated": {
       "title": "Dashboardy Solar Cube są nieaktualne",
       "description": "Ta aktualizacja zawiera nowszą wersję: {dashboards}, ale Twoja kopia została zmodyfikowana, więc pozostała nietknięta.\n\nAby przyjąć nową wersję i odrzucić swoje zmiany, przejdź do Ustawienia → Urządzenia i usługi → Solar Cube → Konfiguruj i zaznacz **Ponownie zastosuj dołączone dashboardy**."
+    }
+  },
+  "selector": {
+    "ev_chargers_in_grid_meter": {
+      "options": {
+        "auto": "Automatycznie (z profilu Solar Cube)",
+        "yes": "Tak",
+        "no": "Nie, licznik nie mierzy ładowarek"
+      }
     }
   }
 }

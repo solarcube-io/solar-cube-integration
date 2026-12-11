@@ -38,6 +38,7 @@ from .load_advice import (
     current_slot,
     decode_reasons,
     next_change,
+    recommended_since,
     slot_level,
     upcoming,
 )
@@ -475,12 +476,14 @@ class SolarCubeLoadAdviceSensor(SolarCubeLoadAdviceEntity, SensorEntity):
         now = dt_util.now()
         slot = current_slot(self._slots, now) or {}
         change = next_change(self._slots, now, slot_level)
+        since = recommended_since(self._slots, now)
         return {
             "level": slot_level(slot),
             "reasons": decode_reasons(slot.get("reason")),
             "next_change": change["start"].isoformat() if change else None,
             "next_level": slot_level(change),
             "upcoming": upcoming(self._slots, now),
+            "recommended_since": since.isoformat() if since else None,
             ATTR_KEY: f"{self._load}_advice",
         }
 
@@ -873,7 +876,9 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
     """The current per phase the EV panel scales the grid phases to.
 
     The configured limit, or the profile's grid connection power over three
-    phases at 230 V. Added with the first charger.
+    phases at 230 V. Added with the first charger. Its attribute
+    chargers_in_grid_meter tells the panel whether the grid meter measures the
+    chargers or the panel has to add their power to the grid connection.
     """
 
     _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
@@ -890,5 +895,11 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {ATTR_KEY: "ev_phase_limit", ATTR_ROLE: "phase_limit"}
+        return {
+            ATTR_KEY: "ev_phase_limit",
+            ATTR_ROLE: "phase_limit",
+            "chargers_in_grid_meter": (self.coordinator.data or {}).get(
+                "chargers_in_grid_meter", True
+            ),
+        }
 

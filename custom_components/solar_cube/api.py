@@ -348,15 +348,16 @@ class SolarCubeApi:
         """Return the advice slots per flexible load, ordered by start time.
 
         Each slot is ``{"start", "level", "reason", "cost"}`` with ``start`` a
-        local datetime; a field without a point stays None. The range starts half
-        an hour back so the slot in progress is included. A load is listed only
+        local datetime; a field without a point stays None. The range starts
+        12 hours back: the slot in progress is included, and so is the start of a
+        recommended period already under way (``recommended_since``). A load is listed only
         when it has at least one level, so a site without flexible loads gets an
         empty dict.
         """
 
         flux = (
             f"from(bucket: {self._bucket_literal(bucket)})\n"
-            "  |> range(start: -30m, stop: 32h)\n"
+            "  |> range(start: -12h, stop: 32h)\n"
             '  |> filter(fn: (r) => r["_measurement"] == "cs")\n'
             "  |> filter(fn: (r) => contains(value: r[\"_field\"], set: "
             f"{self._field_set_literal(ADVICE_FIELDS)}))"

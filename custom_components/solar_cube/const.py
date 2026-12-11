@@ -69,10 +69,18 @@ OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV,)
 # Current per phase (A) the EV panel scales the grid phases to. 0 = derived from
 # the grid connection power in the hems profile (kW / 3 / 230 V).
 CONF_EV_PHASE_LIMIT_A: Final = "ev_phase_limit_a"
+# Whether the grid meter measures the EV chargers: "auto" follows hems_agent's
+# profile (flex_advice.ev.in_grid_meter), "yes"/"no" override it.
+CONF_EV_CHARGERS_IN_GRID_METER: Final = "ev_chargers_in_grid_meter"
+EV_IN_GRID_METER_CHOICES: Final = ("auto", "yes", "no")
+DEFAULT_EV_CHARGERS_IN_GRID_METER: Final = "auto"
 DEFAULT_EV_PHASE_LIMIT_A: Final = 0
 # hems_agent's snapshot of the device profile (bucket/measurement it writes).
 PROFILE_BUCKET: Final = "profile"
 PROFILE_MEASUREMENT: Final = "device_profile"
+# Fields of the profile snapshot the EV panel uses.
+PROFILE_GRID_MAX_POWER_FIELD: Final = "grid_max_power_kw"
+PROFILE_EV_IN_GRID_METER_FIELD: Final = "cfg.flex_advice.ev.in_grid_meter"
 
 # One-shot: overwrite the shipped dashboards, the Energy dashboard and the
 # shipped automations, discarding local edits to them.

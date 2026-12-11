@@ -10,7 +10,9 @@ from .api import SolarCubeApi, SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_DATA_BUCKET,
+    CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
+    DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
     DOMAIN,
     EV_IDLE_UPDATE_INTERVAL,
@@ -19,6 +21,8 @@ from .const import (
     LOAD_ADVICE_UPDATE_INTERVAL,
     OPTIMAL_ACTIONS_UPDATE_INTERVAL,
     PROFILE_BUCKET,
+    PROFILE_EV_IN_GRID_METER_FIELD,
+    PROFILE_GRID_MAX_POWER_FIELD,
     PROFILE_MEASUREMENT,
     PROFILE_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
@@ -294,11 +298,31 @@ def phase_limit_amps(configured: Any, grid_max_power_kw: Any) -> float | None:
     return round(power_kw * 1000 / 3 / NOMINAL_PHASE_VOLTAGE, 1)
 
 
+def chargers_in_grid_meter(configured: Any, profile_value: Any) -> bool:
+    """Return whether the grid meter measures the EV chargers.
+
+    "yes" and "no" as configured; "auto" follows hems_agent's profile
+    (flex_advice.ev.in_grid_meter) and, like hems_agent, assumes yes without it.
+    """
+
+    if configured == "yes":
+        return True
+    if configured == "no":
+        return False
+    if isinstance(profile_value, bool):
+        return profile_value
+    if isinstance(profile_value, str):
+        return profile_value.strip().lower() not in ("false", "0", "no")
+    if isinstance(profile_value, (int, float)):
+        return bool(profile_value)
+    return True
+
+
 class SolarCubeEvCoordinator(_SolarCubeCoordinator):
     """Coordinator for the EV chargers: their latest values and the phase limit.
 
     Data: ``{"chargers": {"evcs0": {...}}, "controllers": {"0": {...}},
-    "phase_limit_a": float | None}``. Polls as often as the live data while the
+    "phase_limit_a": float | None, "chargers_in_grid_meter": bool}``. Polls as often as the live data while the
     site has chargers and every few minutes otherwise, so a site without any
     costs next to nothing.
     """
@@ -310,30 +334,29 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         entry_data: dict[str, Any],
     ) -> None:
         super().__init__(hass, api, entry_data, "ev_chargers", EV_UPDATE_INTERVAL)
-        self._grid_max_power_kw: Any = None
+        self._profile: dict[str, Any] = {}
         self._profile_checked: Any = None
 
-    async def _async_grid_max_power_kw(self) -> Any:
+    async def _async_profile(self) -> dict[str, Any]:
+        """The profile fields the EV panel uses, read at most every half hour."""
         now = dt_util.utcnow()
         if (
             self._profile_checked is not None
             and now - self._profile_checked < PROFILE_UPDATE_INTERVAL
         ):
-            return self._grid_max_power_kw
+            return self._profile
         self._profile_checked = now
         try:
-            raw = await self.api.async_query_last_batch(
+            self._profile = await self.api.async_query_last_batch(
                 bucket=PROFILE_BUCKET,
                 measurement=PROFILE_MEASUREMENT,
-                fields=["grid_max_power_kw"],
+                fields=[PROFILE_GRID_MAX_POWER_FIELD, PROFILE_EV_IN_GRID_METER_FIELD],
                 range_start="-30d",
             )
         except SolarCubeApiRequestError as err:
             # Older hems_agent versions write no profile snapshot.
-            _LOGGER.debug("No grid connection power in the profile: %s", err)
-        else:
-            self._grid_max_power_kw = raw.get("grid_max_power_kw")
-        return self._grid_max_power_kw
+            _LOGGER.debug("No profile snapshot for the EV panel: %s", err)
+        return self._profile
 
     async def _async_fetch(self) -> dict[str, Any]:
         data: dict[str, Any] = await self.api.async_get_ev_chargers(
@@ -342,9 +365,16 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         self.update_interval = (
             EV_UPDATE_INTERVAL if data["chargers"] else EV_IDLE_UPDATE_INTERVAL
         )
+        profile = await self._async_profile()
         data["phase_limit_a"] = phase_limit_amps(
             self.entry_data.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
-            await self._async_grid_max_power_kw(),
+            profile.get(PROFILE_GRID_MAX_POWER_FIELD),
+        )
+        data["chargers_in_grid_meter"] = chargers_in_grid_meter(
+            self.entry_data.get(
+                CONF_EV_CHARGERS_IN_GRID_METER, DEFAULT_EV_CHARGERS_IN_GRID_METER
+            ),
+            profile.get(PROFILE_EV_IN_GRID_METER_FIELD),
         )
         return data
 

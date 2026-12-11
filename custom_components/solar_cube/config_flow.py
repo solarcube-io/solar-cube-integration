@@ -13,6 +13,7 @@ from .const import (
     CONF_CONFIGURE_ENERGY_DASHBOARD,
     CONF_DASHBOARD_EV,
     CONF_DATA_BUCKET,
+    CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
     CONF_IMPORT_DASHBOARDS,
     CONF_LANGUAGE,
@@ -22,6 +23,7 @@ from .const import (
     DEFAULT_AGENTS_BUCKET,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
     DEFAULT_DATA_BUCKET,
+    DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_NAME,
@@ -30,6 +32,7 @@ from .const import (
     DEFAULT_RUN_FRONTEND_INSTALLER,
     DEFAULT_URL,
     DOMAIN,
+    EV_IN_GRID_METER_CHOICES,
     INTERNAL_OPTION_KEYS,
     SUPPORTED_LANGUAGES,
     normalize_language,
@@ -40,6 +43,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, CONF_TOKEN, CONF_URL
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 from homeassistant.util.yaml import Secrets, load_yaml_dict
 
 
@@ -271,6 +275,10 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_EV_PHASE_LIMIT_A: user_input.get(
                             CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A
                         ),
+                        CONF_EV_CHARGERS_IN_GRID_METER: user_input.get(
+                            CONF_EV_CHARGERS_IN_GRID_METER,
+                            DEFAULT_EV_CHARGERS_IN_GRID_METER,
+                        ),
                         CONF_RUN_FRONTEND_INSTALLER: user_input.get(
                             CONF_RUN_FRONTEND_INSTALLER,
                             DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -350,6 +358,19 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                     CONF_EV_PHASE_LIMIT_A,
                     default=current.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
                 ): vol.All(vol.Coerce(int), vol.Range(min=0, max=1000)),
+                vol.Required(
+                    CONF_EV_CHARGERS_IN_GRID_METER,
+                    default=current.get(
+                        CONF_EV_CHARGERS_IN_GRID_METER,
+                        DEFAULT_EV_CHARGERS_IN_GRID_METER,
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(EV_IN_GRID_METER_CHOICES),
+                        translation_key=CONF_EV_CHARGERS_IN_GRID_METER,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
             }
         )
 

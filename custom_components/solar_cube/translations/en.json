@@ -56,7 +56,8 @@
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
           "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
-          "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)"
+          "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)",
+          "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers"
         }
       }
     },
@@ -138,6 +139,15 @@
     "dashboards_outdated": {
       "title": "Solar Cube dashboards are out of date",
       "description": "A newer version of {dashboards} ships with this update, but your copy has been edited so it was left untouched.\n\nTo take the new version and discard your edits, go to Settings → Devices & Services → Solar Cube → Configure and tick **Re-apply shipped dashboards**."
+    }
+  },
+  "selector": {
+    "ev_chargers_in_grid_meter": {
+      "options": {
+        "auto": "Automatic (from the Solar Cube profile)",
+        "yes": "Yes",
+        "no": "No, the meter does not measure the chargers"
+      }
     }
   }
 }

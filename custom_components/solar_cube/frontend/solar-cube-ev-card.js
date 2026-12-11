@@ -33,6 +33,7 @@ const TEXTS = {
     fromGrid: "Grid",
     chargersNow: "incl. chargers",
     today: "Today",
+    todayWithoutChargers: "Today, without the chargers",
     perPhase: "per phase",
     importing: "import",
     exporting: "export",
@@ -50,7 +51,8 @@ const TEXTS = {
       grid_limit: "grid connection limit",
       peak_price: "peak price",
       battery_would_cover: "the home battery would cover it",
-      no_heating_demand: "no heating demand",
+      // Bit 32 is "not needed"; the integration names it after the heat pump.
+      no_heating_demand: "the day's energy is covered in other hours",
       comfort: "comfort",
       fallback_prices: "fallback prices",
       battery_export: "the battery exports to the grid",
@@ -80,6 +82,7 @@ const TEXTS = {
     fromGrid: "Sieć",
     chargersNow: "w tym ładowarki",
     today: "Dziś",
+    todayWithoutChargers: "Dziś, bez ładowarek",
     perPhase: "na fazę",
     importing: "pobór",
     exporting: "oddawanie",
@@ -97,7 +100,8 @@ const TEXTS = {
       grid_limit: "limit przyłącza",
       peak_price: "wysoka cena",
       battery_would_cover: "pokryłaby to bateria domowa",
-      no_heating_demand: "brak potrzeby grzania",
+      // Bit 32 to "niepotrzebne"; integracja nazywa go od pompy ciepła.
+      no_heating_demand: "dobowa energia zapewniona w innych godzinach",
       comfort: "komfort",
       fallback_prices: "ceny zastępcze",
       battery_export: "bateria oddaje do sieci",
@@ -432,9 +436,16 @@ class SolarCubeEvCard extends HTMLElement {
     const runs = advice?.attributes?.upcoming || [];
     const now = Date.now();
     const run = runs.find((r) => r.level !== null && r.level >= RECOMMENDED_LEVEL && Date.parse(r.end) > now);
-    if (!run) return { start: "--:--", stop: "--:--" };
-    const started = Date.parse(run.start) <= now;
-    return { start: started ? this._t.now : this._time(run.start), stop: this._time(run.end) };
+    if (!run) return { start: "--:--", stop: "--:--", running: false };
+    const running = Date.parse(run.start) <= now;
+    // A period in progress starts when the plan began to recommend it (older
+    // integrations do not say: "now").
+    const since = running ? advice.attributes.recommended_since : null;
+    return {
+      start: running ? (since ? this._time(since) : this._t.now) : this._time(run.start),
+      stop: this._time(run.end),
+      running,
+    };
   }
 
   _chargerTone(statusObj, problemObj) {
@@ -465,7 +476,8 @@ class SolarCubeEvCard extends HTMLElement {
     const connectedText = connected?.state === "on" && status?.state !== "ready" ? t.vehicleConnected : "";
     // The plan's charging window only concerns a charger Solar Cube controls.
     const managed = smart && smart.state !== "not_managed";
-    const times = managed ? chargeWindow : { start: "—", stop: "—" };
+    // Times only for a charger Solar Cube controls and with a vehicle plugged in.
+    const times = managed && plugged ? chargeWindow : { start: "—", stop: "—" };
     const targetText = target !== null && target !== undefined && managed
       ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._powerText(Number(target)))}</span>`
       : "";
@@ -509,14 +521,13 @@ class SolarCubeEvCard extends HTMLElement {
     return `<span class="row-name">${escapeHtml(label)}</span>${meter}<span class="row-value">${escapeHtml(value)}</span>`;
   }
 
-  _gridCard(keys) {
+  _gridCard(keys, site) {
     const t = this._t;
-    const grid = num(this._state(keys.grid_active_power));
+    const grid = site.grid;
     // The direction is in words below the value.
     const gridText = this._power(grid === null ? null : Math.abs(grid));
     const limit = num(this._state(keys.ev_phase_limit));
-    const phases = PHASE_KEYS.map((key) => {
-      const watts = num(this._state(keys[key]));
+    const phases = site.phases.map((watts) => {
       const amps = watts === null ? null : Math.abs(watts) / NOMINAL_VOLTAGE;
       const share = amps === null || !limit ? null : clamp01(amps / limit);
       return { watts, amps, share, hot: share !== null && share > 0.9 };
@@ -534,11 +545,42 @@ class SolarCubeEvCard extends HTMLElement {
           <div class="site-data">
             <div class="big-power">${gridText.value}<span class="unit">${gridText.unit}</span></div>
             <div class="label">${escapeHtml(direction)}</div>
+            ${site.outside && site.evWatts > 0
+              ? `<div class="label">${escapeHtml(t.chargersNow)} ${escapeHtml(this._powerText(site.evWatts))}</div>`
+              : ""}
             <div class="rows">${rows}</div>
             <div class="label">${limit === null ? "" : `${escapeHtml(t.limit)} ${limit.toFixed(0)} A ${escapeHtml(t.perPhase)}`}</div>
           </div>
         </div>
       </section>`;
+  }
+
+  /* Grid power, grid phases and house load at the grid connection. Where the grid
+   * meter does not measure the chargers (integration option, by default from the
+   * Solar Cube profile), their power is added to all three. */
+  _site(keys, chargers) {
+    const evPhases = [0, 0, 0];
+    let evWatts = 0;
+    for (const charger of chargers) {
+      const power = this._state(charger.roles.power);
+      const watts = num(power);
+      if (!watts) continue;
+      evWatts += watts;
+      const amps = [1, 2, 3].map((phase) => Number(power.attributes?.[`current_l${phase}`]));
+      const perPhase = amps.every(Number.isFinite) && amps.some((value) => value > 0);
+      amps.forEach((value, index) => {
+        evPhases[index] += perPhase ? value * NOMINAL_VOLTAGE : watts / 3;
+      });
+    }
+    const outside = this._state(keys.ev_phase_limit)?.attributes?.chargers_in_grid_meter === false;
+    const add = (watts, extra) => (watts === null ? null : watts + (outside ? extra : 0));
+    return {
+      outside,
+      evWatts,
+      grid: add(num(this._state(keys.grid_active_power)), evWatts),
+      phases: PHASE_KEYS.map((key, index) => add(num(this._state(keys[key])), evPhases[index])),
+      home: add(num(this._state(keys.consumption_active_power)), evWatts),
+    };
   }
 
   /* Level of the advice at the start of each of the next `hours` hours (null where unknown). */
@@ -576,7 +618,7 @@ class SolarCubeEvCard extends HTMLElement {
     const chargeWindow = this._window(keys);
     const windowText = chargeWindow.start === "--:--"
       ? escapeHtml(t.noWindow)
-      : chargeWindow.start === t.now
+      : chargeWindow.running
         ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
         : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
 
@@ -622,13 +664,13 @@ class SolarCubeEvCard extends HTMLElement {
   }
 
   /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
-  _homeCard(keys, chargers) {
+  _homeCard(keys, site) {
     const t = this._t;
-    const home = num(this._state(keys.consumption_active_power));
+    const home = site.home;
     const homeText = this._power(home);
     const pv = Math.max(0, num(this._state(keys.pv_active_power)) || 0);
     const ess = Math.max(0, num(this._state(keys.ess_active_power)) || 0);
-    const grid = Math.max(0, num(this._state(keys.grid_active_power)) || 0);
+    const grid = Math.max(0, site.grid || 0);
     const total = pv + ess + grid;
     // Where the load comes from: each source's share of the supply.
     const rows = [
@@ -638,7 +680,7 @@ class SolarCubeEvCard extends HTMLElement {
     ]
       .map(([cls, label, watts]) => this._meterRow(label, total > 0 ? watts / total : 0, cls, this._powerText(watts)))
       .join("");
-    const evWatts = chargers.reduce((sum, charger) => sum + (num(this._state(charger.roles.power)) || 0), 0);
+    const evWatts = site.evWatts;
     const today = num(this._state(keys.daily_consumption_energy));
     // Window light by the load (full at 10 kW), panel light by the PV power (full at 5 kW).
     const art = houseScene((home || 0) / 10000, pv >= FLOW_THRESHOLD_W ? pv / 5000 : 0);
@@ -651,7 +693,7 @@ class SolarCubeEvCard extends HTMLElement {
             <div class="big-power">${homeText.value}<span class="unit">${homeText.unit}</span></div>
             <div class="label">${evWatts > 0 ? `${escapeHtml(t.chargersNow)} ${escapeHtml(this._powerText(evWatts))}` : ""}</div>
             <div class="rows">${rows}</div>
-            <div class="label">${escapeHtml(t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
+            <div class="label">${escapeHtml(site.outside ? t.todayWithoutChargers : t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
           </div>
         </div>
       </section>`;
@@ -663,7 +705,8 @@ class SolarCubeEvCard extends HTMLElement {
     const { chargers, keys } = this._discover();
     const chargeWindow = this._window(keys);
     // Top row: grid, EMS, house; the chargers below, one per column.
-    const site = this._gridCard(keys) + this._emsCard(keys) + this._homeCard(keys, chargers);
+    const values = this._site(keys, chargers);
+    const site = this._gridCard(keys, values) + this._emsCard(keys) + this._homeCard(keys, values);
     const columns = chargers.length
       ? chargers.map((charger) => this._chargerColumn(charger, chargeWindow)).join("")
       : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;

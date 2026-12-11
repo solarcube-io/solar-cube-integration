@@ -212,6 +212,7 @@ class TestOptionsFlow:
     ) -> None:
         from custom_components.solar_cube.const import (
             CONF_DASHBOARD_EV,
+            CONF_EV_CHARGERS_IN_GRID_METER,
             CONF_EV_PHASE_LIMIT_A,
         )
 
@@ -227,10 +228,12 @@ class TestOptionsFlow:
                 "configure_energy_dashboard": False,
                 CONF_DASHBOARD_EV: True,
                 CONF_EV_PHASE_LIMIT_A: 25,
+                CONF_EV_CHARGERS_IN_GRID_METER: "no",
             },
         )
         assert result["data"][CONF_DASHBOARD_EV] is True
         assert result["data"][CONF_EV_PHASE_LIMIT_A] == 25
+        assert result["data"][CONF_EV_CHARGERS_IN_GRID_METER] == "no"
 
     async def test_empty_token_keeps_the_existing_one(
         self, hass, entry, mock_validate

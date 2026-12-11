@@ -133,6 +133,24 @@ def next_change(
     )
 
 
+def recommended_since(slots: list[dict[str, Any]], now: datetime) -> datetime | None:
+    """Return when the recommended period in progress began, or None outside one.
+
+    Walks back from the slot in progress over consecutive recommended slots
+    (level >= RECOMMENDED_LEVEL); the past slots hold what the plan advised then.
+    """
+
+    current = current_slot(slots, now)
+    if current is None or not is_recommended(current):
+        return None
+    since = current["start"]
+    for slot in reversed([s for s in slots if s["start"] < current["start"]]):
+        if slot["start"] != since - SLOT_LENGTH or not is_recommended(slot):
+            break
+        since = slot["start"]
+    return since
+
+
 def upcoming(slots: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     """Return the levels from the slot in progress to UPCOMING_HORIZON ahead.
 
