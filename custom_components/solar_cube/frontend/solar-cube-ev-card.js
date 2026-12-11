@@ -447,6 +447,8 @@ class SolarCubeEvCard extends HTMLElement {
     const r = charger.roles;
     const status = this._state(r.status);
     const current = num(this._state(r.current));
+    const watts = num(this._state(r.power));
+    const power = this._power(watts);
     const connected = this._state(r.vehicle_connected);
     const problem = this._state(r.problem);
     const session = num(this._state(r.session_energy));
@@ -467,14 +469,16 @@ class SolarCubeEvCard extends HTMLElement {
       : "";
     return `
       <section class="column">
-        <div class="top">
-          <div class="name">${escapeHtml(t.charger)} ${charger.number}</div>
-          <div class="live">
-            <div>${current === null ? "--" : current.toFixed(1)} A</div>
-            <div class="live-power">${escapeHtml(this._powerText(num(this._state(r.power))))}</div>
+        <div class="top"><div class="name">${escapeHtml(t.charger)} ${charger.number}</div></div>
+        <div class="art">
+          <div class="art-box">
+            ${chargerScene(tone, plugged)}
+            <div class="readout${watts ? " active" : ""}">
+              <div class="big-power">${power.value}<span class="unit">${power.unit}</span></div>
+              <div class="big-power">${current === null ? "--" : current.toFixed(1)}<span class="unit">A</span></div>
+            </div>
           </div>
         </div>
-        <div class="art">${chargerScene(tone, plugged)}</div>
         <div class="status ${tone}">${escapeHtml(this._format(status))}</div>
         <div class="sub">${[
           connectedText ? escapeHtml(connectedText) : "",
@@ -692,12 +696,15 @@ const STYLE = `
   .column.empty { color: var(--secondary-text-color); justify-content: center; text-align: center; min-height: 200px; }
   .top { display: flex; justify-content: space-between; align-items: flex-start; }
   .name { font-weight: 600; letter-spacing: 0.02em; }
-  .live { text-align: right; font-size: 0.95em; line-height: 1.5; font-variant-numeric: tabular-nums; }
-  .live-power { font-weight: 600; }
   .row ha-icon { --mdc-icon-size: 18px; color: var(--sc-line); }
   .art { display: flex; justify-content: center; }
-  /* No taller than the pictures of the top row. */
-  .art svg { height: 150px; width: auto; max-width: 100%; }
+  /* No taller than the pictures of the top row (150 px); the power and current
+   * sit above the car, over the right part of the picture. */
+  .art-box { position: relative; width: min(100%, 258px); aspect-ratio: 240 / 140; }
+  .art-box svg { width: 100%; height: 100%; }
+  .readout { position: absolute; left: 42%; right: 0; top: 2%; text-align: center; color: var(--secondary-text-color); }
+  .readout.active { color: var(--primary-text-color); }
+  .readout .big-power { line-height: 1.05; }
   .status { text-align: center; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.15em; }
   .status.charging { color: var(--sc-ok); }
   .status.connected { color: var(--sc-info); }
