@@ -1,7 +1,7 @@
 /*
  * Solar Cube EV card.
  *
- * A fixed top row with the grid connection, the battery and the house load, and
+ * A fixed top row with the grid connection, the EMS advice and the house load, and
  * below it the site's EV chargers side by side (up to `max_chargers`, default 3).
  * It finds the chargers itself through the attributes the Solar Cube integration
  * puts on their entities (solar_cube_charger / solar_cube_role), and the site
@@ -26,7 +26,6 @@ const TEXTS = {
     total: "Total",
     limit: "Limit",
     problem: "Problem",
-    battery: "Battery",
     gridTitle: "Grid connection",
     home: "House load",
     fromPv: "PV",
@@ -37,10 +36,8 @@ const TEXTS = {
     perPhase: "per phase",
     importing: "import",
     exporting: "export",
-    charging: "charging",
-    discharging: "discharging",
-    idle: "idle",
-    batteryEms: "Battery + EMS",
+    ems: "EMS",
+    noAdvice: "The plan has no EV charging advice for this site.",
     evAdvice: "EV charging advice",
     schedule: "Schedule, 24 h",
     chargeNowUntil: "Charge now, until",
@@ -76,7 +73,6 @@ const TEXTS = {
     total: "Łącznie",
     limit: "Limit",
     problem: "Problem",
-    battery: "Bateria",
     gridTitle: "Przyłącze",
     home: "Obciążenie domu",
     fromPv: "PV",
@@ -87,10 +83,8 @@ const TEXTS = {
     perPhase: "na fazę",
     importing: "pobór",
     exporting: "oddawanie",
-    charging: "ładowanie",
-    discharging: "rozładowanie",
-    idle: "postój",
-    batteryEms: "Bateria + EMS",
+    ems: "EMS",
+    noAdvice: "Plan nie zawiera rekomendacji ładowania EV dla tej instalacji.",
     evAdvice: "Rekomendacja ładowania EV",
     schedule: "Harmonogram 24 h",
     chargeNowUntil: "Ładuj teraz, do",
@@ -264,28 +258,34 @@ function pylonScene(phases) {
   </svg>`;
 }
 
-/* A battery with five cells that fill from the bottom with the state of charge. */
-function batteryScene(soc, direction) {
-  const level = soc === null ? "" : soc <= 20 ? "low" : soc <= 40 ? "mid" : "high";
-  const shares = [0, 1, 2, 3, 4].map((index) => (soc === null ? 0 : clamp01((soc - index * 20) / 20)));
-  // While charging, the cell being filled pulses.
-  const filling = direction === "charging" ? shares.findLastIndex((share) => share > 0) : -1;
-  const cells = shares.map((share, index) => {
-    const bottom = 120 - index * 16;
-    const outline = `<rect class="cell" x="54" y="${bottom - 14}" width="34" height="14" rx="1.5"/>`;
-    if (share <= 0) return outline;
-    const height = r1(14 * share);
-    return `${outline}<rect class="cell-fill${index === filling ? " pulse" : ""}" x="54" y="${r1(bottom - height)}" width="34" height="${height}" rx="1.5"/>`;
-  });
-  const bolt = direction === "charging"
-    ? `<polygon class="bolt" points="74,62 63,80 70,80 67,94 79,74 72,74"/>`
-    : "";
-  return `<svg class="illu battery-scene ${level}" viewBox="10 16 128 130" aria-hidden="true">
+/* The Solar Cube: a cube whose screen shows the advice levels of the next hours
+ * as bars and whose light bar turns green while charging is recommended now;
+ * signal arcs above it for the plan it receives. */
+function cubeScene(level, levelsAhead) {
+  const bars = levelsAhead
+    .map((value, index) => {
+      if (value === null) return "";
+      const height = r1(((value + 1) / 4) * 17);
+      return `<rect class="plan-bar l${value}" x="${r1(45.5 + index * 4.5)}" y="${r1(97 - height)}" width="3.2" height="${height}" rx="0.8"/>`;
+    })
+    .join("");
+  const [cx, cy] = [78, 56];
+  const arc = (radius) => {
+    const point = (deg) => [cx + radius * Math.cos((deg * Math.PI) / 180), cy - radius * Math.sin((deg * Math.PI) / 180)];
+    const [x0, y0] = point(140);
+    const [x1, y1] = point(40);
+    return `<path d="M ${r1(x0)} ${r1(y0)} A ${radius} ${radius} 0 0 1 ${r1(x1)} ${r1(y1)}"/>`;
+  };
+  const recommended = level !== null && level >= RECOMMENDED_LEVEL;
+  return `<svg class="illu cube-scene${recommended ? " go" : ""}" viewBox="10 16 128 130" aria-hidden="true">
     ${floor(74, 131, 58, 11)}
-    ${prism(48, 32, 46, 94)}
-    ${prism(62, 26, 18, 6, "terminal", 0.5)}
-    ${cells.join("")}
-    ${bolt}
+    ${prism(38, 72, 50, 50, "", 3)}
+    <rect class="screen" x="43" y="77" width="40" height="23" rx="2"/>
+    <line class="axis" x1="45" y1="97.5" x2="81" y2="97.5"/>
+    ${bars}
+    <rect class="led${recommended ? " pulse" : ""}" x="43" y="105" width="40" height="2.6" rx="1.3"/>
+    <line class="edge" x1="48" y1="112" x2="78" y2="112"/><line class="edge" x1="48" y1="116" x2="78" y2="116"/>
+    <g class="signal">${[5, 9.5, 14].map(arc).join("")}</g>
   </svg>`;
 }
 
@@ -541,44 +541,37 @@ class SolarCubeEvCard extends HTMLElement {
       </section>`;
   }
 
-  _batteryCard(keys) {
-    const t = this._t;
-    const soc = num(this._state(keys.ess_soc));
-    const voltage = num(this._state(keys.battery_voltage));
-    const essWatts = num(this._state(keys.ess_active_power)); // discharge positive
-    const moving = essWatts !== null && Math.abs(essWatts) >= FLOW_THRESHOLD_W;
-    const direction = moving ? (essWatts > 0 ? "discharging" : "charging") : null;
-    const directionText = escapeHtml(essWatts === null ? "" : moving ? t[direction] : t.idle);
-    const powerText = escapeHtml(this._powerText(essWatts === null ? null : Math.abs(essWatts)));
-    const voltageText = `${voltage === null ? "--" : voltage.toFixed(0)} V`;
-    const advice = this._evAdvice(keys);
-    // With the EMS advice beside it, the battery's own values take one line.
-    const batteryValues = advice
-      ? `<div class="label">${directionText} <b class="inline">${powerText}</b> · ${voltageText}</div>${advice.side}`
-      : `<div class="label">${directionText}</div><div class="value">${powerText}</div><div class="label">${voltageText}</div>`;
-    return `
-      <section class="column site">
-        <div class="top"><div class="name">${escapeHtml(advice ? t.batteryEms : t.battery)}</div></div>
-        <div class="site-body">
-          <div class="site-art">${batteryScene(soc, direction)}</div>
-          <div class="site-data">
-            <div class="big-power">${soc === null ? "--" : Math.round(soc)}<span class="unit">%</span></div>
-            ${batteryValues}
-          </div>
-        </div>
-        ${advice ? advice.plan : ""}
-      </section>`;
+  /* Level of the advice at the start of each of the next `hours` hours (null where unknown). */
+  _levelsAhead(upcoming, hours) {
+    const now = Date.now();
+    return Array.from({ length: hours }, (_, index) => {
+      const time = now + index * HOUR_MS;
+      const run = upcoming.find((r) => Date.parse(r.start) <= time && time < Date.parse(r.end));
+      return run && Number.isInteger(run.level) && run.level >= 0 && run.level <= 3 ? run.level : null;
+    });
   }
 
-  /* hems_agent's EV charging advice, or null when the site has none: `side` is the
-   * level now with its reasons and the next recommended charging window, `plan`
-   * the levels of the next 24 hours as a strip. */
-  _evAdvice(keys) {
+  /* hems_agent's EV charging advice: the level now with its reasons and the next
+   * recommended charging window beside the Solar Cube, the levels of the next
+   * 24 hours as a strip across the card. */
+  _emsCard(keys) {
     const t = this._t;
     const advice = this._state(keys.ev_charge_advice);
-    if (!advice || ["unknown", "unavailable"].includes(advice.state)) return null;
-    const attrs = advice.attributes || {};
+    const known = advice && !["unknown", "unavailable"].includes(advice.state);
+    const attrs = known ? advice.attributes || {} : {};
     const level = Number.isInteger(attrs.level) ? attrs.level : null;
+    const upcoming = attrs.upcoming || [];
+    const art = cubeScene(level, this._levelsAhead(upcoming, 8));
+    if (!known) {
+      return `
+        <section class="column site">
+          <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
+          <div class="site-body">
+            <div class="site-art">${art}</div>
+            <div class="site-data"><div class="label">${escapeHtml(t.noAdvice)}</div></div>
+          </div>
+        </section>`;
+    }
     const reasons = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
     const chargeWindow = this._window(keys);
     const windowText = chargeWindow.start === "--:--"
@@ -586,25 +579,18 @@ class SolarCubeEvCard extends HTMLElement {
       : chargeWindow.start === t.now
         ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
         : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
-    const side = `
-      <div class="ems-side">
-        <div class="label">${escapeHtml(t.evAdvice)}</div>
-        <span class="chip l${level ?? "x"}"><i></i>${escapeHtml(this._format(advice))}</span>
-        ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
-        <div class="ems-window">${windowText}</div>
-      </div>`;
 
     const now = Date.now();
     const end = now + ADVICE_HORIZON_MS;
     const at = (time) => r1(((time - now) / ADVICE_HORIZON_MS) * 100);
-    const slots = (attrs.upcoming || [])
+    const slots = upcoming
       .map((run) => {
         const from = Math.max(Date.parse(run.start), now);
         const to = Math.min(Date.parse(run.end), end);
         if (!(to > from)) return "";
-        const known = Number.isInteger(run.level) && t.levels[run.level] !== undefined;
-        const title = `${this._time(from)}–${this._time(to)}${known ? ` · ${t.levels[run.level]}` : ""}`;
-        return `<span class="slot l${known ? run.level : "x"}" style="left:${at(from)}%;width:${r1(at(to) - at(from))}%" title="${escapeHtml(title)}"></span>`;
+        const named = Number.isInteger(run.level) && t.levels[run.level] !== undefined;
+        const title = `${this._time(from)}–${this._time(to)}${named ? ` · ${t.levels[run.level]}` : ""}`;
+        return `<span class="slot l${named ? run.level : "x"}" style="left:${at(from)}%;width:${r1(at(to) - at(from))}%" title="${escapeHtml(title)}"></span>`;
       })
       .join("");
     // Every 6 hours on the clock, not too close to "now" at the left edge.
@@ -615,13 +601,24 @@ class SolarCubeEvCard extends HTMLElement {
       }
     }
     const legend = t.levels.map((name, index) => `<span><i class="slot l${index}"></i>${escapeHtml(name)}</span>`).join("");
-    const plan = `
-      <div class="ems-plan">
-        <div class="ems-plan-head"><span class="label">${escapeHtml(t.schedule)}</span><span class="levels">${legend}</span></div>
-        <div class="strip">${slots}</div>
-        <div class="ticks"><span class="tick first">${escapeHtml(t.now)}</span>${ticks.join("")}</div>
-      </div>`;
-    return { side, plan };
+    return `
+      <section class="column site">
+        <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
+        <div class="site-body">
+          <div class="site-art">${art}</div>
+          <div class="site-data">
+            <div class="label">${escapeHtml(t.evAdvice)}</div>
+            <div class="advice-level l${level ?? "x"}"><i></i><span>${escapeHtml(this._format(advice))}</span></div>
+            ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
+            <div class="ems-window">${windowText}</div>
+          </div>
+        </div>
+        <div class="ems-plan">
+          <div class="ems-plan-head"><span class="label">${escapeHtml(t.schedule)}</span><span class="levels">${legend}</span></div>
+          <div class="strip">${slots}</div>
+          <div class="ticks"><span class="tick first">${escapeHtml(t.now)}</span>${ticks.join("")}</div>
+        </div>
+      </section>`;
   }
 
   /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
@@ -665,8 +662,8 @@ class SolarCubeEvCard extends HTMLElement {
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     const { chargers, keys } = this._discover();
     const chargeWindow = this._window(keys);
-    // Top row: grid, battery, house; the chargers below, one per column.
-    const site = this._gridCard(keys) + this._batteryCard(keys) + this._homeCard(keys, chargers);
+    // Top row: grid, EMS, house; the chargers below, one per column.
+    const site = this._gridCard(keys) + this._emsCard(keys) + this._homeCard(keys, chargers);
     const columns = chargers.length
       ? chargers.map((charger) => this._chargerColumn(charger, chargeWindow)).join("")
       : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;
@@ -747,19 +744,15 @@ const STYLE = `
   .meter i.pv { background: var(--sc-pv); }
   .meter i.battery { background: var(--sc-ok); }
   .meter i.hot { background: var(--sc-bad); }
-  .inline { color: var(--primary-text-color); font-weight: 600; }
-  .ems-side { border-top: 1px solid var(--divider-color); margin-top: 6px; padding-top: 6px;
-    display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .advice-level { display: flex; align-items: center; gap: 8px; font-size: 1.4em; font-weight: 300; line-height: 1.15; }
+  .advice-level i { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--sc-ok); }
+  .advice-level.l0 i, .advice-level.lx i { background: var(--sc-face-3); border: 1px solid var(--sc-soft); }
+  .advice-level.l1 i { opacity: 0.35; }
+  .advice-level.l2 i { opacity: 0.7; }
   .ems-window { font-size: 0.85em; }
   .ems-window b { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ems-plan { border-top: 1px solid var(--divider-color); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
   .ems-plan-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--sc-border);
-    font-size: 0.85em; font-weight: 600; white-space: nowrap; background: var(--card-background-color); }
-  .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--sc-ok); }
-  .chip.l0 i, .chip.lx i { background: var(--sc-face-3); border: 1px solid var(--sc-soft); }
-  .chip.l1 i { opacity: 0.35; }
-  .chip.l2 i { opacity: 0.7; }
   .strip { position: relative; height: 12px; border-radius: 6px; background: var(--sc-face-3); overflow: hidden; }
   .strip .slot { position: absolute; top: 0; bottom: 0; box-shadow: inset -2px 0 0 var(--sc-tile, transparent); }
   .slot { background: var(--sc-ok); }
@@ -818,12 +811,17 @@ const STYLE = `
   .illu .wire { fill: none; stroke: var(--sc-soft); stroke-width: 1; }
   .illu .disc-ins { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.6; }
 
-  .battery-scene { --sc-level: var(--sc-ok); }
-  .battery-scene.mid { --sc-level: var(--sc-warn); }
-  .battery-scene.low { --sc-level: var(--sc-bad); }
-  .battery-scene .cell { fill: var(--sc-face); stroke: var(--sc-soft); stroke-width: 0.8; }
-  .battery-scene .cell-fill { fill: var(--sc-level); fill-opacity: 0.85; }
-  .battery-scene .bolt { fill: var(--sc-tile, #fff); stroke: var(--sc-line); stroke-width: 1.2; stroke-linejoin: round; }
+  .cube-scene .screen { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
+  .cube-scene .axis { stroke: var(--sc-soft); stroke-width: 0.6; }
+  .cube-scene .plan-bar { fill: var(--sc-ok); }
+  .cube-scene .plan-bar.l0 { fill: none; stroke: var(--sc-soft); stroke-width: 0.6; }
+  .cube-scene .plan-bar.l1 { opacity: 0.35; }
+  .cube-scene .plan-bar.l2 { opacity: 0.7; }
+  .cube-scene .led { fill: var(--sc-soft); }
+  .cube-scene.go .led { fill: var(--sc-ok); }
+  .cube-scene .signal path { fill: none; stroke: var(--sc-line); stroke-width: 1.2; stroke-linecap: round; }
+  .cube-scene .signal path:nth-child(2) { opacity: 0.7; }
+  .cube-scene .signal path:nth-child(3) { opacity: 0.4; }
 
   .house-scene .panel { fill: var(--sc-face-2); stroke: var(--sc-soft); stroke-width: 0.6; }
   .house-scene .panel.on { fill: var(--sc-pv); fill-opacity: var(--sc-panel); stroke: var(--sc-pv); }
@@ -837,6 +835,6 @@ if (!customElements.get("solar-cube-ev-card")) {
   window.customCards.push({
     type: "solar-cube-ev-card",
     name: "Solar Cube EV",
-    description: "EV chargers found by the Solar Cube integration, with the grid connection, the battery and the house load.",
+    description: "EV chargers found by the Solar Cube integration, with the grid connection, the EMS charging advice and the house load.",
   });
 }

@@ -187,16 +187,6 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "state_class": "measurement",
     },
     {
-        # battery0 on most sites; unknown where the battery has another id.
-        "key": "battery_voltage",
-        "name": "Battery Voltage",
-        "measurement": "data",
-        "field": "battery0/Voltage",
-        "unit": "V",
-        "device_class": "voltage",
-        "state_class": "measurement",
-    },
-    {
         "key": "buy_energy_price",
         "name": "Buy Energy Price",
         "measurement": "cs",

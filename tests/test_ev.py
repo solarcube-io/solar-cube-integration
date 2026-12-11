@@ -339,4 +339,3 @@ class TestEntities:
         grid = hass.states.get("sensor.solar_cube_grid_active_power")
         assert grid.attributes["solar_cube_key"] == "grid_active_power"
         assert hass.states.get("sensor.solar_cube_grid_active_power_l1") is not None
-        assert hass.states.get("sensor.solar_cube_battery_voltage") is not None
