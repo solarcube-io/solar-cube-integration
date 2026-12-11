@@ -52,7 +52,7 @@ const TEXTS = {
       peak_price: "peak price",
       battery_would_cover: "the home battery would cover it",
       // Bit 32 is "not needed"; the integration names it after the heat pump.
-      no_heating_demand: "the day's energy is covered in other hours",
+      no_heating_demand: "charging for this day is covered in other hours",
       comfort: "comfort",
       fallback_prices: "fallback prices",
       battery_export: "the battery exports to the grid",
@@ -101,7 +101,7 @@ const TEXTS = {
       peak_price: "wysoka cena",
       battery_would_cover: "pokryłaby to bateria domowa",
       // Bit 32 to "niepotrzebne"; integracja nazywa go od pompy ciepła.
-      no_heating_demand: "dobowa energia zapewniona w innych godzinach",
+      no_heating_demand: "ładowanie w tej dobie zapewnione w innych godzinach",
       comfort: "komfort",
       fallback_prices: "ceny zastępcze",
       battery_export: "bateria oddaje do sieci",
@@ -620,7 +620,9 @@ class SolarCubeEvCard extends HTMLElement {
           </div>
         </section>`;
     }
-    const reasons = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
+    const reasonList = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
+    // Written as a sentence: the first reason starts with a capital letter.
+    const reasons = reasonList.charAt(0).toUpperCase() + reasonList.slice(1);
     const chargeWindow = this._window(keys);
     const windowText = chargeWindow.start === "--:--"
       ? escapeHtml(t.noWindow)
