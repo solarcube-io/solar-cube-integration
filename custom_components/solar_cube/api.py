@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 import influxdb_client
+import urllib3
 from influxdb_client.rest import ApiException
 
 from homeassistant.util import dt as dt_util
@@ -175,6 +176,9 @@ class SolarCubeApi:
         except ApiException as err:
             self._raise_for_api_exception(err, context, flux)
             raise  # pragma: no cover - _raise_for_api_exception always raises
+        except (urllib3.exceptions.HTTPError, OSError) as err:
+            # A timeout or a lost connection: a failed request like any other.
+            raise SolarCubeApiRequestError(f"{context}: {err}") from err
 
     async def async_validate(self, bucket: str | None = None) -> None:
         """Validate credentials by performing an authenticated call.
@@ -352,11 +356,13 @@ class SolarCubeApi:
     ) -> dict[str, dict[str, Any]]:
         """Return when each charger last started charging and its energy since.
 
-        ``since`` is the time of the charger's last power reading below
-        ``threshold_w`` within ``lookback`` (UTC), None for a charger above it
-        throughout; ``charged_kwh`` is its energy from ``since`` (or the
-        lookback's start) to now. One query for the starts, one per charger for
-        the energy.
+        ``since`` is the end of the charger's last minute whose mean power was
+        below ``threshold_w`` within ``lookback`` (UTC), None for a charger above
+        it throughout; a dip of a few seconds (e.g. while the charger changes its
+        current) does not count. ``charged_kwh`` is its energy from ``since`` (or
+        the lookback's start) to now. One query for the starts, one per charger
+        for the energy. The fields are compared with ``==`` so that InfluxDB
+        reads only their series.
         """
 
         wanted = list(chargers)
@@ -368,8 +374,13 @@ class SolarCubeApi:
             f"from(bucket: {bucket_literal}) "
             f"|> range(start: {lookback}) "
             f'|> filter(fn: (r) => r["_measurement"] == {measurement_literal}) '
-            f'|> filter(fn: (r) => contains(value: r["_field"], set: '
-            f"{self._field_set_literal(f'{charger}/ActivePower' for charger in wanted)})) "
+            "|> filter(fn: (r) => "
+            + " or ".join(
+                f'r["_field"] == {self._flux_str_literal(f"{charger}/ActivePower")}'
+                for charger in wanted
+            )
+            + ") "
+            "|> aggregateWindow(every: 1m, fn: mean, createEmpty: false) "
             f"|> filter(fn: (r) => float(v: r._value) < {float(threshold_w)}) "
             "|> last()"
         )
@@ -391,6 +402,7 @@ class SolarCubeApi:
                 f'|> filter(fn: (r) => r["_measurement"] == {measurement_literal}) '
                 f'|> filter(fn: (r) => r["_field"] == '
                 f"{self._flux_str_literal(f'{charger}/ActivePower')}) "
+                "|> aggregateWindow(every: 1m, fn: mean, createEmpty: false) "
                 "|> toFloat() |> integral(unit: 1h)"
             )
             result = await self._async_query(flux, "charging_energy")

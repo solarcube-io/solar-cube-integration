@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import urllib3
 from conftest import make_tables
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -149,6 +150,8 @@ class TestApi:
             sessions = await api.async_get_charging_sessions("db", ["evcs1"], 2500.0)
         assert sessions == {"evcs1": {"since": since, "charged_kwh": 45.0}}
         first, second = (call.args[0] for call in query.call_args_list)
+        assert 'r["_field"] == "evcs1/ActivePower"' in first
+        assert "fn: mean" in first
         assert "float(v: r._value) < 2500.0" in first
         assert "last()" in first
         assert 'time(v: "2026-12-11T17:15:00+00:00")' in second
@@ -160,6 +163,14 @@ class TestApi:
             sessions = await api.async_get_charging_sessions("db", ["evcs1"], 2500.0)
         assert sessions == {"evcs1": {"since": None, "charged_kwh": 90.0}}
         assert "range(start: -24h)" in query.call_args_list[1].args[0]
+
+    async def test_a_timeout_is_a_failed_request(self, api: SolarCubeApi) -> None:
+        timeout = urllib3.exceptions.ReadTimeoutError(None, "/api/v2/query", "Read timed out.")
+        with (
+            patch.object(api._query_api, "query", side_effect=timeout),
+            pytest.raises(SolarCubeApiRequestError),
+        ):
+            await api.async_get_charging_sessions("db", ["evcs1"], 2500.0)
 
     async def test_a_site_without_chargers_gets_empty_dicts(self, api: SolarCubeApi) -> None:
         with patch.object(api, "_async_query", AsyncMock(return_value=[])):
