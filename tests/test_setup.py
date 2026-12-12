@@ -59,6 +59,9 @@ def mock_api():
         api.async_get_ev_chargers = AsyncMock(
             return_value={"chargers": {}, "controllers": {}}
         )
+        api.async_get_hvac_devices = AsyncMock(
+            return_value={"devices": {}, "controllers": {}}
+        )
         api.close = MagicMock()
         yield api
 
@@ -297,6 +300,9 @@ class TestFrontendInstallerNeverRunsUnderTest:
             api.async_get_charging_sessions = AsyncMock(return_value={})
             api.async_get_ev_chargers = AsyncMock(
                 return_value={"chargers": {}, "controllers": {}}
+            )
+            api.async_get_hvac_devices = AsyncMock(
+                return_value={"devices": {}, "controllers": {}}
             )
             await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()

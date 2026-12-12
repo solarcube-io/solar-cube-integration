@@ -88,14 +88,18 @@ class TestUserFlow:
         assert key.default() is True
 
     async def test_optional_panels_are_unticked(self, hass) -> None:
-        from custom_components.solar_cube.const import CONF_DASHBOARD_EV
+        from custom_components.solar_cube.const import (
+            CONF_DASHBOARD_EV,
+            CONF_DASHBOARD_HVAC,
+        )
 
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
         schema = result["data_schema"].schema
-        key = next(k for k in schema if k == CONF_DASHBOARD_EV)
-        assert key.default() is False
+        for option in (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC):
+            key = next(k for k in schema if k == option)
+            assert key.default() is False
 
     async def test_no_lcd_field_is_offered(self, hass, mock_validate) -> None:
         """The Solar LCD Bridge reads InfluxDB itself; nothing to configure here."""
@@ -232,8 +236,59 @@ class TestOptionsFlow:
             },
         )
         assert result["data"][CONF_DASHBOARD_EV] is True
+        # Not ticked: the HVAC panel stays off.
+        assert result["data"]["dashboard_hvac"] is False
         assert result["data"][CONF_EV_PHASE_LIMIT_A] == 25
         assert result["data"][CONF_EV_CHARGERS_IN_GRID_METER] == "no"
+
+    async def test_the_hvac_panel_is_stored(self, hass, entry, mock_validate) -> None:
+        from custom_components.solar_cube.const import CONF_DASHBOARD_HVAC
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_URL: "http://influx:8086",
+                CONF_ORG: "solarcube",
+                CONF_DATA_BUCKET: "db",
+                CONF_AGENTS_BUCKET: "agents",
+                "import_dashboards": True,
+                "configure_energy_dashboard": False,
+                CONF_DASHBOARD_HVAC: True,
+            },
+        )
+        assert result["data"][CONF_DASHBOARD_HVAC] is True
+        assert result["data"]["dashboard_ev"] is False
+        # Not chosen: both HVAC choices stay automatic.
+        assert result["data"]["hvac_heat_pump_type"] == "auto"
+        assert result["data"]["hvac_heating_system"] == "auto"
+
+    async def test_the_hvac_choices_are_stored(self, hass, entry, mock_validate) -> None:
+        from custom_components.solar_cube.const import (
+            CONF_HVAC_HEAT_PUMP_TYPE,
+            CONF_HVAC_HEATING_SYSTEM,
+        )
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        schema = result["data_schema"].schema
+        for option, default in ((CONF_HVAC_HEAT_PUMP_TYPE, "auto"), (CONF_HVAC_HEATING_SYSTEM, "auto")):
+            key = next(k for k in schema if k == option)
+            assert key.default() == default
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            {
+                CONF_URL: "http://influx:8086",
+                CONF_ORG: "solarcube",
+                CONF_DATA_BUCKET: "db",
+                CONF_AGENTS_BUCKET: "agents",
+                "import_dashboards": True,
+                "configure_energy_dashboard": False,
+                CONF_HVAC_HEAT_PUMP_TYPE: "air_water",
+                CONF_HVAC_HEATING_SYSTEM: "pellet",
+            },
+        )
+        assert result["data"][CONF_HVAC_HEAT_PUMP_TYPE] == "air_water"
+        assert result["data"][CONF_HVAC_HEATING_SYSTEM] == "pellet"
 
     async def test_empty_token_keeps_the_existing_one(
         self, hass, entry, mock_validate

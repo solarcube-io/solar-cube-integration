@@ -1,0 +1,11 @@
+# Solar Cube HVAC: one card that finds the site's heat pumps and air
+# conditioners itself (any number, three per row) and adds the grid connection,
+# the heating advice and the house load. The card translates itself, so this
+# dashboard is the same in every language.
+views:
+  - title: Solar Cube HVAC
+    path: hvac
+    icon: mdi:heat-pump
+    type: panel
+    cards:
+      - type: custom:solar-cube-hvac-card

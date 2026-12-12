@@ -57,6 +57,7 @@ from .coordinator import (
     SolarCubeDataCoordinator,
     SolarCubeEvCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeHvacCoordinator,
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
@@ -311,6 +312,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     optimal_coordinator = SolarCubeOptimalActionsCoordinator(hass, api, config)
     advice_coordinator = SolarCubeLoadAdviceCoordinator(hass, api, config)
     ev_coordinator = SolarCubeEvCoordinator(hass, api, config)
+    hvac_coordinator = SolarCubeHvacCoordinator(hass, api, config)
 
     try:
         await data_coordinator.async_config_entry_first_refresh()
@@ -327,6 +329,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await advice_coordinator.async_refresh()
     # Likewise the EV chargers: most sites have none.
     await ev_coordinator.async_refresh()
+    # And the heat pumps and air conditioners.
+    await hvac_coordinator.async_refresh()
     await _async_register_frontend(hass)
 
     domain_data = _domain_data(hass)
@@ -337,6 +341,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "optimal_coordinator": optimal_coordinator,
         "advice_coordinator": advice_coordinator,
         "ev_coordinator": ev_coordinator,
+        "hvac_coordinator": hvac_coordinator,
         CONF_DATA_BUCKET: config[CONF_DATA_BUCKET],
         CONF_AGENTS_BUCKET: config[CONF_AGENTS_BUCKET],
         CONF_NAME: config.get(CONF_NAME) or entry.title,

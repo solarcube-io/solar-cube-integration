@@ -15,7 +15,8 @@
           "language": "Dashboard language",
           "run_frontend_installer": "Automatically download the required dashboard cards (recommended)",
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
-          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)"
+          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
+          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)"
         }
       },
       "reauth_confirm": {
@@ -56,9 +57,12 @@
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
           "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
-          "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)",
+          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)",
+          "ev_phase_limit_a": "EV and HVAC panels: grid current per phase in A (0 = from the grid connection power in the profile)",
           "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers",
-          "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)"
+          "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)",
+          "hvac_heat_pump_type": "HVAC panel: heat pump type",
+          "hvac_heating_system": "HVAC panel: fuel of the boiler in OpenEMS"
         }
       }
     },
@@ -122,6 +126,86 @@
           "rather_yes": "Charging",
           "certainly_yes": "Full power"
         }
+      },
+      "hvac_state": {
+        "state": {
+          "off": "Off",
+          "heating": "Heating",
+          "cooling": "Cooling",
+          "auto": "Auto",
+          "drying": "Drying",
+          "fan": "Fan only",
+          "on": "On",
+          "standby": "Standby",
+          "target_reached": "Temperature reached",
+          "no_connection": "No connection"
+        }
+      },
+      "hvac_mode": {
+        "state": {
+          "cool": "Cool",
+          "heat": "Heat",
+          "auto": "Auto",
+          "dry": "Dry",
+          "fan_only": "Fan only"
+        }
+      },
+      "hvac_fan_speed": {
+        "state": {
+          "auto": "Auto",
+          "low": "Low",
+          "mid": "Medium",
+          "high": "High"
+        }
+      },
+      "hvac_smart_heating": {
+        "state": {
+          "not_managed": "Not managed",
+          "no_advice": "No plan",
+          "certainly_not": "Blocked",
+          "rather_not": "Normal",
+          "rather_yes": "Recommended",
+          "certainly_yes": "Forced",
+          "comfort": "Comfort (room too cold)"
+        }
+      },
+      "hvac_sg_ready": {
+        "state": {
+          "lock": "Blocked",
+          "normal": "Normal",
+          "recommended": "Recommended",
+          "forced": "Forced"
+        }
+      },
+      "hvac_heat_pump_type": {
+        "state": {
+          "split": "Split (air-to-air)",
+          "air_water": "Air-to-water",
+          "ground_water": "Ground-to-water",
+          "generic": "Heat pump"
+        }
+      },
+      "hvac_water_heater_type": {
+        "state": {
+          "electric": "Electric heating element",
+          "heat_pump": "Heat pump"
+        }
+      },
+      "hvac_fuel": {
+        "state": {
+          "gas": "Gas",
+          "coal": "Coal",
+          "pellet": "Pellets",
+          "oil": "Oil",
+          "furnace": "Solid or liquid fuel",
+          "other": "Other fuel"
+        }
+      },
+      "hvac_heating_role": {
+        "state": {
+          "main": "Main heat source",
+          "backup": "Backup heat source"
+        }
       }
     }
   },
@@ -148,6 +232,24 @@
         "auto": "Automatic (from the Solar Cube profile)",
         "yes": "Yes",
         "no": "No, the meter does not measure the chargers"
+      }
+    },
+    "hvac_heat_pump_type": {
+      "options": {
+        "auto": "Automatic (from OpenEMS and the Solar Cube profile)",
+        "split": "Split (air-to-air)",
+        "air_water": "Air-to-water",
+        "ground_water": "Ground-to-water"
+      }
+    },
+    "hvac_heating_system": {
+      "options": {
+        "auto": "Automatic (from the Solar Cube profile)",
+        "gas": "Gas",
+        "coal": "Coal",
+        "pellet": "Pellets",
+        "oil": "Oil",
+        "none": "Not given"
       }
     }
   }

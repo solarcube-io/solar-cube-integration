@@ -64,10 +64,11 @@ OPT_FRONTEND_DEPS_REVISION: Final = "_frontend_deps_revision"
 # next to the default dashboards only when its option is ticked, and removed
 # again when it is unticked.
 CONF_DASHBOARD_EV: Final = "dashboard_ev"
-OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV,)
+CONF_DASHBOARD_HVAC: Final = "dashboard_hvac"
+OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC)
 
-# Current per phase (A) the EV panel scales the grid phases to. 0 = derived from
-# the grid connection power in the hems profile (kW / 3 / 230 V).
+# Current per phase (A) the EV and HVAC panels scale the grid phases to. 0 =
+# derived from the grid connection power in the hems profile (kW / 3 / 230 V).
 CONF_EV_PHASE_LIMIT_A: Final = "ev_phase_limit_a"
 # Whether the grid meter measures the EV chargers: "auto" follows hems_agent's
 # profile (flex_advice.ev.in_grid_meter), "yes"/"no" override it.
@@ -86,6 +87,26 @@ PROFILE_GRID_MAX_POWER_FIELD: Final = "grid_max_power_kw"
 PROFILE_EV_IN_GRID_METER_FIELD: Final = "cfg.flex_advice.ev.in_grid_meter"
 PROFILE_EV_DAILY_KWH_FIELD: Final = "cfg.flex_advice.ev.daily_kwh"
 PROFILE_EV_MIN_POWER_FIELD: Final = "cfg.flex_advice.ev.min_power_kw"
+# The kind of heat pump the HVAC panel draws: "auto" takes it from the OpenEMS
+# channels of each unit, then from hems_agent's profile; the others set it.
+CONF_HVAC_HEAT_PUMP_TYPE: Final = "hvac_heat_pump_type"
+HVAC_HEAT_PUMP_TYPE_CHOICES: Final = ("auto", "split", "air_water", "ground_water")
+DEFAULT_HVAC_HEAT_PUMP_TYPE: Final = "auto"
+# The fuel a boiler OpenEMS has is labelled with: "auto" takes it from
+# hems_agent's profile (heating_system), "none" leaves it unlabelled.
+CONF_HVAC_HEATING_SYSTEM: Final = "hvac_heating_system"
+HVAC_HEATING_SYSTEM_CHOICES: Final = ("auto", "gas", "coal", "pellet", "oil", "none")
+DEFAULT_HVAC_HEATING_SYSTEM: Final = "auto"
+# Fields of the profile snapshot the HVAC panel uses, by the key the panel
+# knows them under. Any of them may be missing.
+PROFILE_HVAC_FIELDS: Final = {
+    "heat_pump_type": "cfg.flex_advice.profile.heat_pump_type",
+    "heating_system": "cfg.flex_advice.profile.heating_system",
+    "water_heating": "cfg.flex_advice.profile.water_heating",
+    # The heating controller's comfort temperature [°C], for an OpenEMS without
+    # its ComfortTemperature channel.
+    "comfort_temperature": "cfg.flex_advice.heating.comfort_temperature",
+}
 # What hems_agent's plan works with for the EV (agents bucket, measurement cs).
 HEMS_EV_CHARGE_KWH_FIELD: Final = "cs/flex/ev/charge_kwh"
 
@@ -110,7 +131,7 @@ INTERNAL_OPTION_KEYS: Final = frozenset(
 # the last entry unloads, and the static route cannot be registered twice.
 FRONTEND_DIR: Final = Path(__file__).parent / "frontend"
 FRONTEND_URL_PATH: Final = f"/{DOMAIN}_frontend"
-FRONTEND_CARDS: Final = ("solar-cube-ev-card.js",)
+FRONTEND_CARDS: Final = ("solar-cube-ev-card.js", "solar-cube-hvac-card.js")
 DATA_FRONTEND_REGISTERED: Final = f"{DOMAIN}_frontend_registered"
 
 ISSUE_RESTART_REQUIRED: Final = "restart_required"
@@ -153,6 +174,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "filename": "ev_solar_cube.yaml",
             "option": CONF_DASHBOARD_EV,
         },
+        {
+            "url_path": "solar-cube-hvac",
+            "title": "Solar Cube HVAC",
+            "icon": "mdi:heat-pump",
+            "filename": "hvac_solar_cube.yaml",
+            "option": CONF_DASHBOARD_HVAC,
+        },
     ),
     "pl": (
         {
@@ -180,6 +208,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "filename": "ev_solar_cube.yaml",
             "option": CONF_DASHBOARD_EV,
         },
+        {
+            "url_path": "solar-cube-hvac",
+            "title": "Solar Cube HVAC",
+            "icon": "mdi:heat-pump",
+            "filename": "hvac_solar_cube.yaml",
+            "option": CONF_DASHBOARD_HVAC,
+        },
     ),
 }
 
@@ -196,6 +231,9 @@ EV_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
 PROFILE_UPDATE_INTERVAL: Final = timedelta(minutes=30)
 # How often the chargers' charging starts and energies are read again.
 EV_SESSION_UPDATE_INTERVAL: Final = timedelta(minutes=5)
+# Heat pumps and air conditioners: like the EV chargers.
+HVAC_UPDATE_INTERVAL: Final = timedelta(seconds=30)
+HVAC_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
 
 
 def normalize_language(value: str | None, fallback: str = DEFAULT_LANGUAGE) -> str:

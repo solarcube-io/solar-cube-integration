@@ -517,3 +517,33 @@ class TestOptionalDashboards:
             assert ev[0]["title"] == "Solar Cube EV"
             assert (C.PACKAGED_DASHBOARDS_DIR / ev[0]["filename"]).is_file()
 
+    def test_every_language_ships_the_hvac_dashboard(self) -> None:
+        for specs in C.DASHBOARD_SPECS.values():
+            hvac = [spec for spec in specs if spec.get("option") == C.CONF_DASHBOARD_HVAC]
+            assert len(hvac) == 1
+            assert hvac[0]["title"] == "Solar Cube HVAC"
+            assert hvac[0]["url_path"] == "solar-cube-hvac"
+            assert (C.PACKAGED_DASHBOARDS_DIR / hvac[0]["filename"]).is_file()
+
+    async def test_the_hvac_panel_comes_and_goes_on_its_own(self, hass, lovelace) -> None:
+        hvac = "solar-cube-hvac"
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        assert hvac not in FakeStore.documents
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_HVAC: True}
+        )
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[hvac] == SHIPPED_V1
+        assert hvac in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The EV panel has its own option.
+        assert self.EV not in FakeStore.documents
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_HVAC: False}
+        )
+        assert await seed(hass, entry) is True
+        assert hvac not in FakeStore.documents
+        assert hvac not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+

@@ -374,6 +374,9 @@ class TestSetup:
             api.async_get_ev_chargers = AsyncMock(
                 return_value={"chargers": {}, "controllers": {}}
             )
+            api.async_get_hvac_devices = AsyncMock(
+                return_value={"devices": {}, "controllers": {}}
+            )
             api.close = MagicMock()
             entry = MockConfigEntry(
                 domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=ENTRY_DATA
