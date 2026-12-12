@@ -322,9 +322,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         restart_needed |= await _async_ensure_automations(hass, update=reapply)
 
         # The calendar the MeteoAlarm automation writes to and the weather the
-        # main dashboard shows; added once Home Assistant has started.
+        # main dashboard shows; added once Home Assistant has started. Then the
+        # dashboards again: they name the weather entity as this site has it,
+        # which a Met.no weather added just now only now tells.
         async def _async_add_helpers(hass: HomeAssistant) -> None:
             await async_ensure_helper_integrations(hass)
+            await _async_ensure_storage_dashboards(hass, entry, config)
 
         entry.async_on_unload(async_at_started(hass, _async_add_helpers))
 
@@ -734,6 +737,34 @@ def _config_fingerprint(config: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# The weather entity the shipped dashboards name. Met.no names its home forecast
+# after Home Assistant's home location (weather.forecast_dom, weather.home, ...).
+SHIPPED_WEATHER_ENTITY = "weather.forecast_home"
+
+
+def _site_entity_ids(hass: HomeAssistant) -> dict[str, str]:
+    """The site's own ids of the entities the shipped dashboards name differently."""
+    weather = er.async_get(hass).async_get_entity_id("weather", "met", "home")
+    if weather and weather != SHIPPED_WEATHER_ENTITY:
+        return {SHIPPED_WEATHER_ENTITY: weather}
+    return {}
+
+
+def _with_site_entity_ids(value: Any, mapping: dict[str, str]) -> Any:
+    """A dashboard config with the shipped entity ids replaced by the site's."""
+    if not mapping:
+        return value
+    if isinstance(value, str):
+        for shipped, site in mapping.items():
+            value = value.replace(shipped, site)
+        return value
+    if isinstance(value, list):
+        return [_with_site_entity_ids(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {key: _with_site_entity_ids(item, mapping) for key, item in value.items()}
+    return value
+
+
 async def _async_ensure_storage_dashboards(
     hass: HomeAssistant, entry: ConfigEntry, config: dict[str, Any], reapply: bool = False
 ) -> bool:
@@ -796,6 +827,7 @@ async def _async_ensure_storage_dashboards(
         return False
 
     changed = False
+    site_entity_ids = _site_entity_ids(hass)
     # Any dashboard we could not import means the one-shot marker must NOT be
     # recorded, so the next restart tries again. Appliance users cannot
     # re-trigger the import themselves.
@@ -903,6 +935,7 @@ async def _async_ensure_storage_dashboards(
             failed = True
             continue
 
+        config_dict = _with_site_entity_ids(config_dict, site_entity_ids)
         shipped = _config_fingerprint(config_dict)
 
         item = existing.get(url_path)

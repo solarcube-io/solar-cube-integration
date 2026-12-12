@@ -162,6 +162,24 @@ class TestUpgrade:
         assert await seed(hass, entry) is True
         assert FakeStore.documents[first_url()] == SHIPPED_V2
 
+    async def test_an_untouched_dashboard_gets_the_sites_weather_entity(
+        self, hass, lovelace
+    ) -> None:
+        """Seeded before Met.no was added; Met.no then named its forecast after the
+        home location ("Dom"): the next run points the weather card at it."""
+        from homeassistant.helpers import entity_registry as er
+
+        weather_card = {"views": [{"cards": [{"type": "weather-forecast", "entity": "weather.forecast_home"}]}]}
+        ship(lovelace, weather_card)
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_dom")
+
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[first_url()]["views"][0]["cards"][0]["entity"] == "weather.forecast_dom"
+        # Untouched still: the next shipped version reaches it as before.
+        assert await seed(hass, entry) is False
+
     async def test_a_user_edited_dashboard_is_not_overwritten(
         self, hass, lovelace
     ) -> None:

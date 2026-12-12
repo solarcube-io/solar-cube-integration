@@ -56,3 +56,28 @@ async def test_an_aborted_flow_is_logged(hass, caplog) -> None:
     with patch.object(hass.config_entries.flow, "async_init", flow):
         await async_ensure_helper_integrations(hass)
     assert "The met integration was not added: no_home" in caplog.text
+
+
+async def test_the_dashboards_name_the_sites_weather_entity(hass) -> None:
+    """Met.no names its home forecast after the home location (e.g. "Dom")."""
+    from custom_components.solar_cube import _site_entity_ids, _with_site_entity_ids
+
+    from homeassistant.helpers import entity_registry as er
+
+    assert _site_entity_ids(hass) == {}
+    er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_dom")
+    mapping = _site_entity_ids(hass)
+    assert mapping == {"weather.forecast_home": "weather.forecast_dom"}
+
+    card = {"views": [{"cards": [{"type": "weather-forecast", "entity": "weather.forecast_home"}]}], "title": "x"}
+    assert _with_site_entity_ids(card, mapping)["views"][0]["cards"][0]["entity"] == "weather.forecast_dom"
+    assert _with_site_entity_ids(card, {}) is card
+
+
+async def test_a_weather_entity_named_as_shipped_needs_nothing(hass) -> None:
+    from custom_components.solar_cube import _site_entity_ids
+
+    from homeassistant.helpers import entity_registry as er
+
+    er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_home")
+    assert _site_entity_ids(hass) == {}
