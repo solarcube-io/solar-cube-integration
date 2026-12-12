@@ -21,6 +21,7 @@ from .hvac import (
     COMMUNICATION_CHANNELS,
     SolarCubeHvacEntity,
     async_add_hvac_entities,
+    burner_on,
     communication_failed,
     switched_on,
 )
@@ -198,8 +199,18 @@ HVAC_BINARY_SENSORS: tuple[SolarCubeHvacBinarySensorDescription, ...] = (
         key="on_off",
         name="Switched On",
         device_class=BinarySensorDeviceClass.POWER,
-        present=lambda fields, _c, _i: "OnOff" in fields or "HeaterOn" in fields,
+        present=lambda fields, _c, _i: switched_on(fields) is not None
+        or "OnOff" in fields
+        or "HeaterOn" in fields,
         is_on=switched_on,
+    ),
+    # A boiler's burner (flame).
+    SolarCubeHvacBinarySensorDescription(
+        key="burner",
+        name="Burner",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        present=lambda fields, _c, _i: burner_on(fields) is not None,
+        is_on=burner_on,
     ),
     # On while the unit (or the bridge it is reached through) does not answer.
     SolarCubeHvacBinarySensorDescription(

@@ -62,7 +62,7 @@
           "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers",
           "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)",
           "hvac_heat_pump_type": "HVAC panel: heat pump type",
-          "hvac_heating_system": "HVAC panel: boiler not controlled by OpenEMS"
+          "hvac_heating_system": "HVAC panel: fuel of the boiler in OpenEMS"
         }
       }
     },
@@ -245,11 +245,11 @@
     "hvac_heating_system": {
       "options": {
         "auto": "Automatic (from the Solar Cube profile)",
-        "gas": "Gas boiler",
-        "coal": "Coal boiler",
-        "pellet": "Pellet boiler",
-        "oil": "Oil boiler",
-        "none": "None"
+        "gas": "Gas",
+        "coal": "Coal",
+        "pellet": "Pellets",
+        "oil": "Oil",
+        "none": "Not given"
       }
     }
   }

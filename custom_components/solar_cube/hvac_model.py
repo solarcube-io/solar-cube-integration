@@ -1,13 +1,10 @@
 """What the HVAC panel shows: every heating device of the site and how they relate.
 
-Each physical device is a unit of its own (its own card and Home Assistant
-device):
-- the OpenEMS units (api.is_hvac_device): heat pumps and air conditioners, and
-  water heaters;
-- the devices only the profile (or the integration options) declares, which
-  OpenEMS neither measures nor controls: a fuel-fired boiler ("boiler") and a
-  hot water cylinder ("dhw"). They have no live values; their cards say what
-  they are and how they relate to the others.
+Each physical device OpenEMS has (api.is_hvac_device) is a unit of its own,
+with its own card and Home Assistant device: heat pumps and air conditioners,
+water heaters, fuel-fired boilers. The profile and the integration options never
+add a device; they only label the ones OpenEMS has: the heat pump type, a
+boiler's fuel, the main and backup source, what heats the hot water.
 
 The kind of heat pump is decided per unit, in this order: the integration
 option unless it is "auto"; the unit's OpenEMS channels (``channel_type``);
@@ -19,16 +16,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from .api import is_sg_ready, temperature_role, water_heater_signature
+from .api import is_boiler, is_sg_ready, temperature_role, water_heater_signature
 
 KINDS: tuple[str, ...] = ("heat_pump", "water_heater", "boiler")
 HEAT_PUMP_TYPES: tuple[str, ...] = ("split", "air_water", "ground_water", "generic")
 WATER_HEATER_TYPES: tuple[str, ...] = ("electric", "heat_pump")
 FUELS: tuple[str, ...] = ("gas", "coal", "pellet", "oil", "furnace", "other")
 ROLES: tuple[str, ...] = ("main", "backup")
-# The ids of the units only the profile declares.
-BOILER = "boiler"
-DHW = "dhw"
 
 # The profile's heat pump types (and the spellings hems_agent may use) -> type.
 _PROFILE_TYPES: dict[str, str] = {
@@ -63,8 +57,8 @@ _FUELS: dict[str, str] = {
     "furnace": "furnace",
     "other": "other",
 }
-# Heating systems that are not a boiler.
-_NO_BOILER = frozenset({"heat_pump", "electric", "none", "no", "unknown"})
+# Heating systems that are not a boiler: no fuel to name.
+_NO_FUEL = frozenset({"heat_pump", "electric", "none", "no", "unknown"})
 # Profile water_heating: the hot water heated electrically or by a heat pump's
 # cylinder. Any other value is taken as the boiler's (a combi boiler).
 WATER_HEATING_ELECTRIC = "electric_boiler"
@@ -135,15 +129,15 @@ def heat_pump_type(option: Any, fields: dict[str, Any], profile_value: Any) -> t
 
 
 def boiler_fuel(option: Any, heating_system: Any) -> tuple[str | None, str]:
-    """Return (fuel or None without a boiler, where it came from).
+    """Return (the fuel a boiler is labelled with or None, where it came from).
 
-    The option wins unless it is "auto": a fuel, or "none" for no boiler.
+    The option wins unless it is "auto": a fuel, or "none" for no label.
     """
 
     if option not in (None, "auto"):
         return (None if option == "none" else _FUELS.get(option, "other")), "option"
     key = _key(heating_system)
-    if key is None or key in _NO_BOILER:
+    if key is None or key in _NO_FUEL:
         return None, "profile"
     return _FUELS.get(key, "other"), "profile"
 
@@ -155,28 +149,29 @@ def build_units(
     heating_system_option: Any = "auto",
     profile: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Return {unit id: info} for the OpenEMS units and the declared devices.
+    """Return {unit id: info} for the OpenEMS units.
 
     info: ``kind`` (heat_pump, water_heater, boiler), ``type`` (a heat pump
-    type, a water heater type or a fuel), ``source`` (where the type came
-    from), and the relations: ``role`` (main or backup source of heating, set
-    on a bivalent system and on a boiler), ``heats_water`` (a heat pump or
-    boiler that also heats the hot water) and ``heated_by_heat_pump`` (a
-    cylinder heated through a heat pump's coil). Heat pumps first, then water
-    heaters, then the boiler.
+    type, a water heater type, or a boiler's fuel, None when unknown),
+    ``source`` (where the type came from), and the relations: ``role`` (main or
+    backup source of heating, set when the site has a boiler: the heat pump is
+    the main source), ``heats_water`` (a heat pump or a combi boiler that also
+    heats the hot water) and ``heated_by_heat_pump`` (a cylinder a heat pump
+    heats as well).
     """
 
     profile = profile or {}
     heating_system = _key(profile.get("heating_system"))
     water_heating = _key(profile.get("water_heating"))
-    heating_main = _key(profile.get("heating_main"))
     heat_pump_dhw = water_heating == WATER_HEATING_HEAT_PUMP
 
-    heat_pumps: dict[str, dict[str, Any]] = {}
-    water_heaters: dict[str, dict[str, Any]] = {}
+    units: dict[str, dict[str, Any]] = {}
     for device, fields in devices.items():
-        if water_heater_signature(fields) is not None:
-            water_heaters[device] = {"kind": "water_heater", "type": "electric", "source": "channels"}
+        if is_boiler(fields):
+            fuel, source = boiler_fuel(heating_system_option, heating_system)
+            units[device] = {"kind": "boiler", "type": fuel, "source": source}
+        elif water_heater_signature(fields) is not None:
+            units[device] = {"kind": "water_heater", "type": "electric", "source": "channels"}
         elif (
             is_sg_ready(fields)
             and heat_pump_dhw
@@ -184,41 +179,36 @@ def build_units(
             and heating_system != "heat_pump"
         ):
             # The site's heat pump heats only the hot water.
-            water_heaters[device] = {"kind": "water_heater", "type": "heat_pump", "source": "profile"}
+            units[device] = {"kind": "water_heater", "type": "heat_pump", "source": "profile"}
         else:
             kind, source = heat_pump_type(heat_pump_option, fields, profile.get("heat_pump_type"))
-            heat_pumps[device] = {"kind": "heat_pump", "type": kind, "source": source}
+            units[device] = {
+                "kind": "heat_pump",
+                "type": kind,
+                "source": source,
+                "profile_comfort_temperature": profile.get("comfort_temperature"),
+            }
 
-    for info in heat_pumps.values():
-        info["profile_comfort_temperature"] = profile.get("comfort_temperature")
-    hydronic = [info for info in heat_pumps.values() if info["type"] != "split"]
-    for info in hydronic:
-        info["heats_water"] = heat_pump_dhw
-
-    if not water_heaters and water_heating in (WATER_HEATING_ELECTRIC, WATER_HEATING_HEAT_PUMP):
-        water_heaters[DHW] = {
-            "kind": "water_heater",
-            "type": "heat_pump" if heat_pump_dhw else "electric",
-            "source": "profile",
-            "heated_by_heat_pump": heat_pump_dhw and bool(hydronic),
-        }
-
-    units: dict[str, dict[str, Any]] = {**heat_pumps, **water_heaters}
-    fuel, source = boiler_fuel(heating_system_option, heating_system)
-    if fuel is not None:
-        boiler_main = not heat_pumps or heating_main == "boiler"
-        units[BOILER] = {
-            "kind": "boiler",
-            "type": fuel,
-            "source": source,
-            "role": "main" if boiler_main else "backup",
-            "heats_water": water_heating is not None
-            and water_heating not in (WATER_HEATING_ELECTRIC, WATER_HEATING_HEAT_PUMP),
-        }
-        for info in heat_pumps.values():
-            info["role"] = "backup" if boiler_main else "main"
+    heat_pumps = [info for info in units.values() if info["kind"] == "heat_pump"]
+    hydronic = [info for info in heat_pumps if info["type"] != "split"]
+    boilers = [info for info in units.values() if info["kind"] == "boiler"]
+    combi = water_heating is not None and water_heating not in (
+        WATER_HEATING_ELECTRIC,
+        WATER_HEATING_HEAT_PUMP,
+    )
     for info in units.values():
-        info.setdefault("role", None)
-        info.setdefault("heats_water", False)
-        info.setdefault("heated_by_heat_pump", False)
+        info["role"] = None
+        info["heats_water"] = False
+        info["heated_by_heat_pump"] = False
+        if info["kind"] == "heat_pump" and boilers:
+            info["role"] = "main"
+        elif info["kind"] == "boiler":
+            # A bivalent system: the heat pump is the main source, the boiler the
+            # backup (until the profile can say otherwise).
+            info["role"] = "backup" if heat_pumps else "main"
+            info["heats_water"] = combi
+        if info["kind"] == "heat_pump" and info["type"] != "split":
+            info["heats_water"] = heat_pump_dhw
+        if info["kind"] == "water_heater" and info["type"] == "electric":
+            info["heated_by_heat_pump"] = heat_pump_dhw and bool(hydronic)
     return units

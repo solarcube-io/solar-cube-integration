@@ -92,8 +92,8 @@ PROFILE_EV_MIN_POWER_FIELD: Final = "cfg.flex_advice.ev.min_power_kw"
 CONF_HVAC_HEAT_PUMP_TYPE: Final = "hvac_heat_pump_type"
 HVAC_HEAT_PUMP_TYPE_CHOICES: Final = ("auto", "split", "air_water", "ground_water")
 DEFAULT_HVAC_HEAT_PUMP_TYPE: Final = "auto"
-# The fuel of a boiler OpenEMS does not see: "auto" takes it from hems_agent's
-# profile (heating_system), "none" says there is none.
+# The fuel a boiler OpenEMS has is labelled with: "auto" takes it from
+# hems_agent's profile (heating_system), "none" leaves it unlabelled.
 CONF_HVAC_HEATING_SYSTEM: Final = "hvac_heating_system"
 HVAC_HEATING_SYSTEM_CHOICES: Final = ("auto", "gas", "coal", "pellet", "oil", "none")
 DEFAULT_HVAC_HEATING_SYSTEM: Final = "auto"
@@ -103,7 +103,6 @@ PROFILE_HVAC_FIELDS: Final = {
     "heat_pump_type": "cfg.flex_advice.profile.heat_pump_type",
     "heating_system": "cfg.flex_advice.profile.heating_system",
     "water_heating": "cfg.flex_advice.profile.water_heating",
-    "heating_main": "cfg.flex_advice.profile.heating_main",
     # The heating controller's comfort temperature [°C], for an OpenEMS without
     # its ComfortTemperature channel.
     "comfort_temperature": "cfg.flex_advice.heating.comfort_temperature",

@@ -114,7 +114,8 @@ def parse_ev_fields(values: dict[str, Any]) -> dict[str, dict[str, dict[str, Any
 #   as in HEATING_TEMPERATURE_PATTERN (for drivers to come);
 # - an SG Ready heat pump: the relays of an SG Ready controller, without any
 #   readings (Controller.Io.HeatPump.SgReady, Controller.SolarCube.HeatPump);
-# - a water heater (see WATER_HEATER_SIGNATURES).
+# - a water heater (water_heater_signature);
+# - a fuel-fired boiler (is_boiler), for drivers to come: there is none today.
 # A controller that follows the hems heating advice for room units has the
 # advice level and the on/off it decided.
 HVAC_DEVICE_CHANNELS: tuple[str, ...] = (
@@ -188,9 +189,23 @@ _TEMPERATURE_ROLES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("outdoor", re.compile(r"Outdoor|Outside|Ambient")),
     ("flow", re.compile(r"Flow|Supply|Forward")),
 )
+# A fuel-fired boiler, by the words in its channel names: a burner or flame
+# channel (BurnerOn, FlameDetected, BurnerModulation, ...); a boiler or flow
+# temperature together with a fuel channel (FuelLevel, ...); or a relay that a
+# controller marks as the boiler's (BoilerOn, BoilerEnabled, ...).
+BOILER_CHANNEL_PATTERN = (
+    r"[A-Za-z]*(Burner|Flame)[A-Za-z]*|Fuel[A-Za-z]*"
+    r"|(Heating)?Boiler(On|Enabled|Relay|Request|Demand)|[A-Za-z]*Boiler[A-Za-z]*Temperature"
+)
+_BURNER = re.compile(r"Burner|Flame")
+# The burner's or flame's on/off: what the boiler's state is read from.
+BURNER_FLAG = re.compile(r"^(Burner|Flame)(On|Active|State|Status|Detected)?$")
+BOILER_RELAY = re.compile(r"^(Heating)?Boiler(On|Enabled|Relay|Request|Demand)$")
+BOILER_TEMPERATURE = re.compile(r"^[A-Za-z]*Boiler[A-Za-z]*Temperature$")
+_FUEL = re.compile(r"^Fuel[A-Za-z]*$")
 _HVAC_FIELD_REGEX = (
     rf"^([^\/]+\/({'|'.join(dict.fromkeys(HVAC_DEVICE_CHANNELS + HVAC_CONTROLLER_CHANNELS))}"
-    rf"|{HEATING_TEMPERATURE_PATTERN})|ctrl[^\/]*\/Status)$"
+    rf"|{HEATING_TEMPERATURE_PATTERN}|{BOILER_CHANNEL_PATTERN})|ctrl[^\/]*\/Status)$"
 )
 
 
@@ -240,12 +255,27 @@ def water_heater_signature(channels: Iterable[str]) -> str | None:
     return None
 
 
+def is_boiler(channels: Iterable[str]) -> bool:
+    """Whether the channels are those of a fuel-fired boiler (BOILER_CHANNEL_PATTERN)."""
+
+    present = set(channels)
+    if any(_BURNER.search(channel) or BOILER_RELAY.match(channel) for channel in present):
+        return True
+    temperature = any(
+        BOILER_TEMPERATURE.match(channel) or temperature_role(channel) == "flow"
+        for channel in present
+    )
+    return temperature and any(_FUEL.match(channel) for channel in present)
+
+
 def is_hvac_device(component: str, channels: Iterable[str]) -> bool:
     """Return whether a component's channels make it an HVAC unit."""
 
     present = set(channels)
     if "cluster" in component.lower():
         return False
+    if is_boiler(present):
+        return True
     room = "Temperature" in present and bool(present & {"TargetTemperature", "OnOff"})
     central = any(
         temperature_role(channel) in ("flow", "dhw", "brine_in", "brine_out")

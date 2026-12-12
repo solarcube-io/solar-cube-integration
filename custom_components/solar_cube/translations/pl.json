@@ -62,7 +62,7 @@
           "ev_chargers_in_grid_meter": "Panel EV: ładowarki są objęte licznikiem przyłącza",
           "ev_charge_energy_kwh": "Panel EV: energia jednego ładowania auta w kWh (0 = z planu Solar Cube)",
           "hvac_heat_pump_type": "Panel HVAC: typ pompy ciepła",
-          "hvac_heating_system": "Panel HVAC: kocioł poza OpenEMS"
+          "hvac_heating_system": "Panel HVAC: paliwo kotła z OpenEMS"
         }
       }
     },
@@ -129,13 +129,13 @@
       },
       "hvac_state": {
         "state": {
-          "off": "Wyłączona",
+          "off": "Wyłączone",
           "heating": "Grzanie",
           "cooling": "Chłodzenie",
           "auto": "Automatycznie",
           "drying": "Osuszanie",
           "fan": "Wentylacja",
-          "on": "Włączona",
+          "on": "Włączone",
           "standby": "Czuwanie",
           "target_reached": "Temperatura osiągnięta",
           "no_connection": "Brak połączenia"
@@ -245,11 +245,11 @@
     "hvac_heating_system": {
       "options": {
         "auto": "Automatycznie (z profilu Solar Cube)",
-        "gas": "Kocioł gazowy",
-        "coal": "Kocioł węglowy",
-        "pellet": "Kocioł na pellet",
-        "oil": "Kocioł olejowy",
-        "none": "Brak"
+        "gas": "Gaz",
+        "coal": "Węgiel",
+        "pellet": "Pellet",
+        "oil": "Olej opałowy",
+        "none": "Nie podano"
       }
     }
   }

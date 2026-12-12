@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from custom_components.solar_cube.api import is_boiler
 from custom_components.solar_cube.hvac import sort_key
 from custom_components.solar_cube.hvac_model import (
     boiler_fuel,
@@ -107,6 +108,35 @@ class TestBoilerFuel:
         assert boiler_fuel(option, heating_system) == expected
 
 
+class TestBoilerSignature:
+    @pytest.mark.parametrize(
+        ("channels", "expected"),
+        [
+            # A burner or flame channel.
+            ({"BurnerOn"}, True),
+            ({"FlameDetected"}, True),
+            ({"BurnerModulation", "FlowTemperature"}, True),
+            # A relay a controller marks as the boiler's.
+            ({"BoilerOn"}, True),
+            ({"HeatingBoilerEnabled"}, True),
+            # A boiler or flow temperature with a fuel channel.
+            ({"BoilerTemperature", "FuelLevel"}, True),
+            ({"FlowTemperature", "FuelType"}, True),
+            # Not enough on their own.
+            ({"BoilerTemperature"}, False),
+            ({"FuelLevel"}, False),
+            ({"FlowTemperature", "ReturnTemperature"}, False),
+            ({"BoilerSize"}, False),
+            ({"Temperature", "OnOff"}, False),
+        ],
+    )
+    def test_signature(self, channels, expected) -> None:
+        assert is_boiler(channels) is expected
+
+
+BOILER = {"BurnerOn": 1, "BoilerTemperature": 650, "FlowTemperature": 600}
+
+
 class TestUnits:
     def test_a_split_house(self) -> None:
         units = build_units({f"heat{i}": dict(SPLIT) for i in range(4)})
@@ -115,11 +145,11 @@ class TestUnits:
 
     def test_bivalent_heat_pump_main_boiler_backup(self) -> None:
         units = build_units(
-            {"heat0": AIR_WATER, "water0": WATER},
+            {"heat0": AIR_WATER, "water0": WATER, "boiler0": BOILER},
             profile={"heating_system": "gas", "water_heating": "electric_boiler"},
         )
         assert units["heat0"]["role"] == "main"
-        assert units["boiler"] == {
+        assert units["boiler0"] == {
             "kind": "boiler",
             "type": "gas",
             "source": "profile",
@@ -128,56 +158,51 @@ class TestUnits:
             "heated_by_heat_pump": False,
         }
         assert units["water0"]["kind"] == "water_heater"
-        # The OpenEMS water heater is the profile's electric boiler: no second cylinder.
-        assert "dhw" not in units
+        assert units["water0"]["heated_by_heat_pump"] is False
         # Heat pumps first, then water heaters, then the boiler.
         assert sorted(units, key=lambda unit: sort_key(unit, units[unit])) == [
             "heat0",
             "water0",
-            "boiler",
+            "boiler0",
         ]
 
-    def test_the_profile_can_make_the_boiler_main(self) -> None:
+    def test_the_profile_never_adds_a_device(self) -> None:
+        """A cylinder and a gas boiler in the profile, none of them in OpenEMS."""
         units = build_units(
-            {"heat0": AIR_WATER}, profile={"heating_system": "pellet", "heating_main": "boiler"}
+            {"heat0": AIR_WATER},
+            profile={"heating_system": "gas", "water_heating": "heat_pump_dhw"},
         )
-        assert units["boiler"]["role"] == "main"
-        assert units["heat0"]["role"] == "backup"
+        assert list(units) == ["heat0"]
+        # It only labels the devices OpenEMS has.
+        assert units["heat0"]["heats_water"] is True
+        assert units["heat0"]["role"] is None
+        assert build_units({}, heating_system_option="coal", profile={"water_heating": "electric_boiler"}) == {}
 
     def test_a_boiler_alone_is_the_main_source(self) -> None:
-        units = build_units({}, heating_system_option="coal")
-        assert units == {
-            "boiler": {
-                "kind": "boiler",
-                "type": "coal",
-                "source": "option",
-                "role": "main",
-                "heats_water": False,
-                "heated_by_heat_pump": False,
-            }
-        }
+        units = build_units({"boiler0": BOILER}, heating_system_option="coal")
+        assert units["boiler0"]["type"] == "coal"
+        assert units["boiler0"]["source"] == "option"
+        assert units["boiler0"]["role"] == "main"
+
+    def test_a_boiler_without_a_named_fuel(self) -> None:
+        units = build_units({"boiler0": BOILER}, profile={"heating_system": "heat_pump"})
+        assert units["boiler0"]["type"] is None
+        units = build_units({"boiler0": BOILER}, heating_system_option="none", profile={"heating_system": "gas"})
+        assert units["boiler0"]["type"] is None
 
     def test_a_combi_boiler_also_heats_the_water(self) -> None:
-        units = build_units({}, profile={"heating_system": "gas", "water_heating": "gas"})
-        assert units["boiler"]["heats_water"] is True
-        assert "dhw" not in units
+        units = build_units({"boiler0": BOILER}, profile={"heating_system": "gas", "water_heating": "gas"})
+        assert units["boiler0"]["heats_water"] is True
 
-    def test_a_heat_pump_cylinder_is_its_own_device(self) -> None:
-        units = build_units({"heat0": AIR_WATER}, profile={"water_heating": "heat_pump_dhw"})
+    def test_a_cylinder_the_heat_pump_heats(self) -> None:
+        units = build_units({"heat0": AIR_WATER, "water0": WATER}, profile={"water_heating": "heat_pump_dhw"})
         assert units["heat0"]["heats_water"] is True
-        assert units["dhw"]["kind"] == "water_heater"
-        assert units["dhw"]["type"] == "heat_pump"
-        assert units["dhw"]["heated_by_heat_pump"] is True
+        assert units["water0"]["heated_by_heat_pump"] is True
 
     def test_a_split_does_not_heat_the_cylinder(self) -> None:
-        units = build_units({"heat0": SPLIT}, profile={"water_heating": "heat_pump_dhw"})
+        units = build_units({"heat0": SPLIT, "water0": WATER}, profile={"water_heating": "heat_pump_dhw"})
         assert units["heat0"]["heats_water"] is False
-        assert units["dhw"]["heated_by_heat_pump"] is False
-
-    def test_an_electric_cylinder_only_the_profile_declares(self) -> None:
-        units = build_units({}, profile={"water_heating": "electric_boiler"})
-        assert units["dhw"]["type"] == "electric"
-        assert units["dhw"]["source"] == "profile"
+        assert units["water0"]["heated_by_heat_pump"] is False
 
     def test_an_sg_ready_heat_pump_for_hot_water_only(self) -> None:
         units = build_units(
@@ -186,8 +211,7 @@ class TestUnits:
         )
         assert units["ctrlSg0"]["kind"] == "water_heater"
         assert units["ctrlSg0"]["type"] == "heat_pump"
-        assert "dhw" not in units
-        assert units["boiler"]["role"] == "main"
+        assert list(units) == ["ctrlSg0"]
 
     def test_an_sg_ready_heat_pump_heats_the_house(self) -> None:
         units = build_units(
@@ -195,7 +219,7 @@ class TestUnits:
             profile={"heating_system": "heat_pump", "water_heating": "heat_pump_dhw"},
         )
         assert units["ctrlSg0"]["kind"] == "heat_pump"
-        assert units["dhw"]["heated_by_heat_pump"] is True
+        assert units["ctrlSg0"]["heats_water"] is True
 
     def test_the_profile_comfort_temperature_goes_to_the_heat_pumps(self) -> None:
         units = build_units({"heat0": SPLIT}, profile={"comfort_temperature": 17})

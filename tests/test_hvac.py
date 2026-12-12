@@ -120,6 +120,8 @@ RELAY0 = {"AdviceLevel": 3, "HeaterOn": 1, "NoAdvice": 0}
 # Controller.Io.HeatPump.SgReady and Controller.SolarCube.HeatPump.
 SG0 = {"Status": 2, "RegularStateTime": 100, "RecommendationStateTime": 50}
 SG1 = {"SgReadyState": 3, "AdviceLevel": 2, "NoAdvice": 0}
+# A fuel-fired boiler of a driver to come (none exists today).
+BOILER0 = {"BurnerOn": 1, "BoilerTemperature": 650, "FlowTemperature": 600, "ReturnTemperature": 450}
 
 RAW = {
     **{f"heat0/{k}": v for k, v in HEAT0.items()},
@@ -170,6 +172,8 @@ class TestDiscovery:
             ("ctrlWater0", RELAY0, True),
             ("ctrlSg0", SG0, True),
             ("ctrlSg1", SG1, True),
+            ("boiler0", BOILER0, True),
+            ("ctrlBoiler0", {"BoilerOn": 0}, True),
             # A thermometer, a charger or a PV meter with a temperature: no unit.
             ("thermometer0", {"Temperature": 1}, False),
             ("evcs0", {"Temperature": 1, "ActivePower": 1}, False),
@@ -418,25 +422,26 @@ class TestCoordinator:
         ):
             assert field in kwargs["fields"]
 
-    async def test_the_profile_and_the_options_decide(self, coordinator) -> None:
+    async def test_the_profile_and_the_options_label_but_add_nothing(self, coordinator) -> None:
         coordinator.api.async_query_last_batch = AsyncMock(
             return_value={
                 "cfg.flex_advice.profile.heating_system": "furnace",
                 "cfg.flex_advice.profile.water_heating": "electric_boiler",
+                "cfg.flex_advice.profile.heat_pump_type": "ground_water",
                 "cfg.flex_advice.heating.comfort_temperature": 17,
             }
         )
         data = await coordinator._async_fetch()
-        assert data["units"]["boiler"]["type"] == "furnace"
-        assert data["units"]["boiler"]["role"] == "backup"
-        assert data["units"]["dhw"]["type"] == "electric"
+        # A boiler and a cylinder in the profile, none in OpenEMS: no unit for them.
+        assert list(data["units"]) == ["heat0"]
+        # The split's channels win over the profile's type.
+        assert data["units"]["heat0"]["type"] == "split"
         assert data["units"]["heat0"]["profile_comfort_temperature"] == 17
 
         coordinator.entry_data[CONF_HVAC_HEAT_PUMP_TYPE] = "air_water"
-        coordinator.entry_data[CONF_HVAC_HEATING_SYSTEM] = "none"
         data = await coordinator._async_fetch()
         assert data["units"]["heat0"]["type"] == "air_water"
-        assert "boiler" not in data["units"]
+        assert data["units"]["heat0"]["source"] == "option"
 
     async def test_found_units_are_asked_for_again(self, coordinator) -> None:
         await coordinator._async_fetch()
@@ -470,15 +475,15 @@ class TestCoordinator:
         assert data["phase_limit_a"] is None
         assert coordinator.update_interval == HVAC_IDLE_UPDATE_INTERVAL
 
-    async def test_a_declared_boiler_alone_polls_rarely(self, coordinator) -> None:
+    async def test_a_boiler_alone_is_the_main_source(self, coordinator) -> None:
         coordinator.api.async_get_hvac_devices = AsyncMock(
-            return_value={"devices": {}, "controllers": {}}
+            return_value={"devices": {"boiler0": BOILER0}, "controllers": {}}
         )
         coordinator.api.async_query_last_batch = AsyncMock(
             return_value={"cfg.flex_advice.profile.heating_system": "coal"}
         )
         data = await coordinator._async_fetch()
-        assert data["units"]["boiler"] == {
+        assert data["units"]["boiler0"] == {
             "kind": "boiler",
             "type": "coal",
             "source": "profile",
@@ -486,7 +491,7 @@ class TestCoordinator:
             "heats_water": False,
             "heated_by_heat_pump": False,
         }
-        assert coordinator.update_interval == HVAC_IDLE_UPDATE_INTERVAL
+        assert coordinator.update_interval == HVAC_UPDATE_INTERVAL
 
 
 def unit_data(*units: str, controllers: dict | None = None) -> dict:
@@ -499,6 +504,7 @@ def unit_data(*units: str, controllers: dict | None = None) -> dict:
         "water0": WATER0,
         "ctrlElement0": ELEMENT0,
         "ctrlSg1": SG1,
+        "boiler0": BOILER0,
     }
     return {
         "devices": {unit: dict(fields[unit]) for unit in units},
@@ -628,9 +634,9 @@ class TestEntities:
 
     async def test_a_bivalent_house_has_three_devices(self, hass) -> None:
         """Air-to-water heat pump, a cylinder with a heating rod, a gas boiler as backup."""
-        entry = await self._setup(
+        await self._setup(
             hass,
-            AsyncMock(return_value=unit_data("heat4", "water0", controllers={})),
+            AsyncMock(return_value=unit_data("heat4", "water0", "boiler0", controllers={})),
             profile={
                 "cfg.flex_advice.profile.heating_system": "gas",
                 "cfg.flex_advice.profile.water_heating": "electric_boiler",
@@ -652,31 +658,37 @@ class TestEntities:
         assert hass.states.get("sensor.solar_cube_water_heater_1_power").state == "2000.0"
         assert hass.states.get("sensor.solar_cube_water_heater_1_heat_source").state == "electric"
 
-        fuel = hass.states.get("sensor.solar_cube_boiler_fuel")
+        fuel = hass.states.get("sensor.solar_cube_boiler_1_fuel")
         assert fuel.state == "gas"
         assert fuel.attributes["solar_cube_hvac_kind"] == "boiler"
-        assert hass.states.get("sensor.solar_cube_boiler_heating_role").state == "backup"
-        # The OpenEMS cylinder stands for the profile's electric boiler: no second one.
-        assert not [i for i in self._ids(hass, entry) if "water_heater_heat_source" in i]
+        assert hass.states.get("sensor.solar_cube_boiler_1_heating_role").state == "backup"
+        assert hass.states.get("sensor.solar_cube_boiler_1_boiler_temperature").state == "65.0"
+        assert hass.states.get("sensor.solar_cube_boiler_1_flow_temperature").state == "60.0"
+        assert hass.states.get("sensor.solar_cube_boiler_1_state").state == "heating"
+        assert hass.states.get("binary_sensor.solar_cube_boiler_1_burner").state == "on"
 
         devices = dr.async_get(hass)
-        boiler = devices.async_get_device(identifiers={(DOMAIN, f"{DOMAIN}_boiler")})
-        assert boiler.name == "Solar Cube Boiler"
+        boiler = devices.async_get_device(identifiers={(DOMAIN, f"{DOMAIN}_boiler0")})
+        assert boiler.name == "Solar Cube Boiler 1"
         assert boiler.via_device_id is None
         water = devices.async_get_device(identifiers={(DOMAIN, f"{DOMAIN}_water0")})
         assert water.name == "Solar Cube Water Heater 1"
 
-    async def test_a_declared_cylinder_heated_by_the_heat_pump(self, hass) -> None:
-        await self._setup(
+    async def test_the_profile_alone_adds_no_device(self, hass) -> None:
+        """A cylinder and a gas boiler in the profile, only the heat pump in OpenEMS."""
+        entry = await self._setup(
             hass,
             AsyncMock(return_value=unit_data("heat4", controllers={})),
-            profile={"cfg.flex_advice.profile.water_heating": "heat_pump_dhw"},
+            profile={
+                "cfg.flex_advice.profile.heating_system": "gas",
+                "cfg.flex_advice.profile.water_heating": "heat_pump_dhw",
+            },
         )
-        source = hass.states.get("sensor.solar_cube_water_heater_heat_source")
-        assert source.state == "heat_pump"
-        assert source.attributes["heated_by_heat_pump"] is True
-        assert source.attributes["solar_cube_hvac"] == "dhw"
-        assert hass.states.get("sensor.solar_cube_heat_pump_5_type").attributes["heats_water"] is True
+        assert not [i for i in self._ids(hass, entry) if "water_heater" in i or "boiler" in i]
+        heat_pump = hass.states.get("sensor.solar_cube_heat_pump_5_type")
+        # Labels only: it heats the profile's cylinder; no boiler, so no role.
+        assert heat_pump.attributes["heats_water"] is True
+        assert heat_pump.attributes["role"] is None
 
     async def test_relay_heating_element_and_sg_ready(self, hass) -> None:
         await self._setup(hass, AsyncMock(return_value=unit_data("ctrlElement0", "ctrlSg1", controllers={})))
@@ -691,12 +703,12 @@ class TestEntities:
     async def test_the_options_override(self, hass) -> None:
         await self._setup(
             hass,
-            AsyncMock(return_value=unit_data("heat0")),
+            AsyncMock(return_value=unit_data("heat0", "boiler0")),
             profile={"cfg.flex_advice.profile.heating_system": "furnace"},
             options={CONF_HVAC_HEAT_PUMP_TYPE: "ground_water", CONF_HVAC_HEATING_SYSTEM: "oil"},
         )
         assert hass.states.get("sensor.solar_cube_heat_pump_1_type").state == "ground_water"
-        assert hass.states.get("sensor.solar_cube_boiler_fuel").state == "oil"
+        assert hass.states.get("sensor.solar_cube_boiler_1_fuel").state == "oil"
 
     async def test_a_channel_the_unit_does_not_report_gets_no_entity(self, hass) -> None:
         entry = await self._setup(hass, AsyncMock(return_value=unit_data("heat0")))

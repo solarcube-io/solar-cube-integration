@@ -42,7 +42,7 @@ const TEXTS = {
     heatsWater: "also heats hot water",
     heatedByHeatPump: "heated by the heat pump",
     fuel: "Fuel",
-    noLiveValues: "No live values: OpenEMS does not see this device",
+    boilerTemp: "Boiler temperature",
     waterAdvice: "Hot water advice",
     heatingTab: "Heating",
     waterTab: "Hot water",
@@ -50,7 +50,7 @@ const TEXTS = {
     waterRunNowUntil: "Recommended now, until",
     waterNextWindow: "Next recommended hot water window",
     waterNoWindow: "No recommended hot water window in the next 24 h",
-    noUnits: "No heat pumps, air conditioners or water heaters found. The panel shows the OpenEMS units once they report, and a boiler or a hot water cylinder from the Solar Cube profile.",
+    noUnits: "No heat pumps, air conditioners, water heaters or boilers found. The panel shows the OpenEMS devices once they report.",
     room: "Room temperature",
     setpoint: "Setpoint",
     mode: "Mode",
@@ -128,7 +128,7 @@ const TEXTS = {
     heatsWater: "grzeje też c.w.u.",
     heatedByHeatPump: "ogrzewany przez pompę ciepła",
     fuel: "Paliwo",
-    noLiveValues: "Bez pomiarów: OpenEMS nie widzi tego urządzenia",
+    boilerTemp: "Temperatura kotła",
     waterAdvice: "Rekomendacja c.w.u.",
     heatingTab: "Grzanie",
     waterTab: "Ciepła woda",
@@ -136,7 +136,7 @@ const TEXTS = {
     waterRunNowUntil: "Zalecane teraz, do",
     waterNextWindow: "Następne zalecane okno c.w.u.",
     waterNoWindow: "Brak zalecanego okna c.w.u. w ciągu 24 h",
-    noUnits: "Nie znaleziono pomp ciepła, klimatyzatorów ani podgrzewaczy wody. Panel pokaże urządzenia z OpenEMS, gdy zaczną przesyłać dane, oraz kocioł lub zasobnik c.w.u. z profilu Solar Cube.",
+    noUnits: "Nie znaleziono pomp ciepła, klimatyzatorów, podgrzewaczy wody ani kotłów. Panel pokaże urządzenia z OpenEMS, gdy zaczną przesyłać dane.",
     room: "Temperatura w pokoju",
     setpoint: "Temperatura zadana",
     mode: "Tryb",
@@ -409,23 +409,28 @@ function genericHeatPumpScene(tone, mode) {
 }
 
 /* A hot water cylinder: the tank with its water coloured by the temperature
- * (``warmth`` 0 cold .. 1 hot, warmer at the top), heated by an electric
- * element, by a coil from a heat pump, or by its own heat pump on top. While it
- * heats, the element glows and warm dots rise through the water. ``level``: the
- * relay element's phases switched on (0..3), drawn as three lamps. ``uid`` keeps
- * the water's gradient apart from the other cylinders' on the card. */
-function cylinderScene(tone, heater, warmth, level, uid) {
+ * (``warmth`` 0 cold .. 1 hot, warmer at the top). Heated by an electric
+ * element, by a coil from the heat pump that also heats it, or by its own heat
+ * pump on top (``heaters``: element, coil, own_heat_pump). While it heats, the
+ * element glows and warm dots rise through the water. ``level``: the relay
+ * element's phases switched on (0..3), drawn as three lamps. ``uid`` keeps the
+ * water's gradient apart from the other cylinders' on the card. */
+function cylinderScene(tone, heaters, warmth, level, uid) {
   const running = tone === "heat";
-  const top = heater === "own_heat_pump" ? 44 : 34;
+  const own = heaters.includes("own_heat_pump");
+  const top = own ? 44 : 34;
   const warm = warmth === null ? null : Math.round(clamp01(warmth) * 100);
   const water = `M 41 ${top + 3} V 121 A 19 5 0 0 0 79 121 V ${top + 3} A 19 5 0 0 1 41 ${top + 3} Z`;
-  const element = heater === "element"
-    ? `<path class="element${running ? " on pulse" : ""}" d="M 82 104 H 52 Q 46 104 46 108 Q 46 112 52 112 H 82"/>`
-      + `<rect class="screen" x="82" y="98" width="10" height="20" rx="1.5"/>`
-      + [0, 1, 2].map((i) => `<circle class="lamp${level !== null && i < level ? " on" : ""}" cx="87" cy="${103 + i * 5}" r="1.4"/>`).join("")
-    : `<path class="element coil${running ? " on" : ""}" d="M 79 96 C 40 98 40 102 79 104 C 40 106 40 110 79 112 C 40 114 40 118 79 119"/>`
-      + (heater === "coil" ? `<path class="pipe" d="M 79 96 H 98 M 79 119 H 98"/>` : "");
-  const own = heater === "own_heat_pump"
+  const coil = heaters.includes("coil") || own
+    ? `<path class="element coil${running && !heaters.includes("element") ? " on" : ""}" d="M 79 96 C 40 98 40 102 79 104 C 40 106 40 110 79 112 C 40 114 40 118 79 119"/>`
+      + (own ? "" : `<path class="pipe" d="M 79 96 H 98 M 79 119 H 98"/>`)
+    : "";
+  const element = heaters.includes("element")
+    ? `<path class="element${running ? " on pulse" : ""}" d="M 82 ${coil ? 74 : 104} H 52 Q 46 ${coil ? 74 : 104} 46 ${coil ? 78 : 108} Q 46 ${coil ? 82 : 112} 52 ${coil ? 82 : 112} H 82"/>`
+      + `<rect class="screen" x="82" y="${coil ? 68 : 98}" width="10" height="20" rx="1.5"/>`
+      + [0, 1, 2].map((i) => `<circle class="lamp${level !== null && i < level ? " on" : ""}" cx="87" cy="${(coil ? 73 : 103) + i * 5}" r="1.4"/>`).join("")
+    : "";
+  const cap = own
     ? `${prism(38, 22, 44, 18, "", 0.9)}${fan(52, 31, 6.5, running)}<path class="edge" d="M 64 26 V 36 M 68 26 V 36 M 72 26 V 36 M 76 26 V 36"/>`
     : `<path class="pipe" d="M 52 ${top - 4} V ${top - 12} M 68 ${top - 4} V ${top - 14}"/>`;
   const rising = running ? ["M 52 116 V " + (top + 10), "M 60 112 V " + (top + 8), "M 68 116 V " + (top + 10)].map((d) => flow(d, "rise")).join("") : "";
@@ -436,30 +441,32 @@ function cylinderScene(tone, heater, warmth, level, uid) {
     ${prism(30, 128, 60, 3, "base", 0.6)}
     <path class="face front" d="M 38 ${top} V 122 A 22 6 0 0 0 82 122 V ${top}"/>
     <path class="water" d="${water}" fill="url(#sc-water-${uid})"/>
-    ${element}
+    ${coil}${element}
     ${rising}
     <ellipse class="face top" cx="60" cy="${top}" rx="22" ry="6"/>
-    ${own}
+    ${cap}
   </svg>`;
 }
 
 /* A fuel-fired boiler: the boiler with its flame window, the flue up through
  * the ceiling, a feeder hopper for coal or pellets, and the heating circuit to
- * a radiator. OpenEMS does not see it, so nothing in it moves. */
-function boilerScene(fuel) {
+ * a radiator. While the burner is on the flame glows and warm dots run to the
+ * radiator. */
+function boilerScene(tone, fuel) {
+  const running = tone === "heat";
   const hopper = ["coal", "pellet"].includes(fuel)
     ? `${prism(8, 52, 26, 70, "", 0.9)}<path class="edge" d="M 8 60 H 34 M 34 110 H 44"/>`
       + [[14, 57], [20, 55.5], [26, 57.5], [17, 54]].map(([x, y]) => `<circle class="lump" cx="${x}" cy="${y}" r="1.6"/>`).join("")
     : "";
-  return `<svg class="illu ac boiler off" viewBox="0 6 240 134" aria-hidden="true">
+  return `<svg class="illu ac boiler ${tone}" viewBox="0 6 240 134" aria-hidden="true">
     ${prism(61, 6, 8, 22, "flue", 0.5)}
     ${hopper}
     ${prism(44, 34, 42, 88, "", 1.0)}
     <rect class="screen" x="50" y="42" width="30" height="8" rx="1.5"/>
     <rect class="screen" x="52" y="84" width="26" height="22" rx="2"/>
-    <path class="flame" d="M 65 102 C 58 100 58 93 62 89 C 62 93 64 94 65 94 C 64 90 66 86 69 85 C 68 89 72 92 71 96 C 71 100 68 102 65 102 Z"/>
+    <path class="flame${running ? " on pulse" : ""}" d="M 65 102 C 58 100 58 93 62 89 C 62 93 64 94 65 94 C 64 90 66 86 69 85 C 68 89 72 92 71 96 C 71 100 68 102 65 102 Z"/>
     ${radiator(96, 66, 22, 30)}
-    <path class="pipe" d="M 86 72 H 96"/>
+    ${pipe("M 86 72 H 96", running)}
     <path class="pipe return" d="M 86 90 H 96"/>
   </svg>`;
 }
@@ -1141,25 +1148,22 @@ class SolarCubeHvacCard extends HTMLElement {
 
   /* One hot water cylinder: an electric water heater (a heating rod with its
    * thermometer, a relay heating element, a relay-switched boiler) or a heat
-   * pump's cylinder. The tank temperature and its target over the drawing, the
-   * power or the element's phases, the state and the hot water advice. A
-   * cylinder only the profile declares has no live values. */
+   * pump for the hot water. The tank temperature and its target over the
+   * drawing (the element's power and phases without a thermometer), the state
+   * and the hot water advice. */
   _waterCard(unit, ctx) {
     const t = this._t;
     const r = unit.roles;
     const typeObj = this._state(r.water_heater_type);
-    const live = Boolean(r.state);
-    const heatPump = typeObj?.state === "heat_pump";
-    const heatedBy = Boolean(typeObj?.attributes?.heated_by_heat_pump);
-    const heater = !heatPump ? "element" : heatedBy ? "coil" : "own_heat_pump";
-    const tone = live ? this._tone(unit) : "off";
+    const heaters = typeObj?.state === "heat_pump"
+      ? ["own_heat_pump"]
+      : typeObj?.attributes?.heated_by_heat_pump ? ["element", "coil"] : ["element"];
+    const tone = this._tone(unit);
     const tank = num(this._state(r.tank_temperature));
     const target = num(this._state(r.target_temperature));
     const level = num(this._state(r.heating_level));
-    const warmth = tank === null ? null : (tank - 15) / 50;
-    // The tank temperature and its target; without a thermometer the element's
-    // power and phases. A cylinder only the profile declares has none of them.
     const power = num(this._state(r.power));
+    const warmth = tank === null ? null : (tank - 15) / 50;
     const lines = [
       r.tank_temperature ? this._readoutLine(r.tank_temperature, "mdi:water-thermometer", t.tank, tank) : "",
       r.target_temperature ? this._readoutLine(r.target_temperature, "mdi:thermostat", t.target, target, true) : "",
@@ -1170,38 +1174,44 @@ class SolarCubeHvacCard extends HTMLElement {
       lines.push(`<div class="big-power"${this._historyAttrs(r.power)}>${text.value}<span class="unit">${text.unit}</span></div>`);
       if (r.heating_level) lines.push(this._readoutText(r.heating_level, t.elementLevel, level === null ? "—" : t.phases(level)));
     }
-    const readout = lines.join("");
     const cells = powerBig ? [] : [
       r.power ? this._cell(r.power, this._powerText(power), t.power) : "",
       r.heating_level ? this._cell(r.heating_level, level === null ? "—" : t.phases(level), t.elementLevel) : "",
     ].filter(Boolean);
-    const status = live
-      ? this._statusLine(unit, tone)
-      : `<div class="status off">${this._historyLink(r.water_heater_type, this._format(typeObj))}</div>`;
     return `
       <section class="column hvac">
         ${this._cardTop(this._name(t.waterHeater, unit), unit)}
-        <div class="art"><div class="art-box">${cylinderScene(tone, heater, warmth, level, unit.id)}<div class="readout${tone === "off" ? "" : " active"}">${readout}</div></div></div>
-        ${status}
+        <div class="art"><div class="art-box">${cylinderScene(tone, heaters, warmth, level, unit.id)}<div class="readout${tone === "off" ? "" : " active"}">${lines.join("")}</div></div></div>
+        ${this._statusLine(unit, tone)}
         ${cells.length ? `<div class="row split">${cells.join("")}</div>` : ""}
-        ${live ? "" : `<div class="label info">${escapeHtml(t.noLiveValues)}</div>`}
         ${this._smartRow(unit, ctx, true)}
       </section>`;
   }
 
-  /* A fuel-fired boiler OpenEMS does not see: its fuel and whether it is the main
-   * or the backup source of heat. No live values. */
+  /* A fuel-fired boiler: its boiler (or flow) temperature over the drawing, the
+   * burner's state, the fuel and the return temperature; the fuel and whether it
+   * is the main or the backup source come from the profile or the options. */
   _boilerCard(unit) {
     const t = this._t;
     const r = unit.roles;
+    const tone = this._tone(unit);
     const fuelObj = this._state(r.fuel);
-    const roleObj = this._state(r.heating_role);
+    const value = (role) => num(this._state(r[role]));
+    const lines = [
+      r.boiler_temperature ? this._readoutLine(r.boiler_temperature, "mdi:fire", t.boilerTemp, value("boiler_temperature")) : "",
+      r.flow_temperature ? this._readoutLine(r.flow_temperature, "mdi:radiator", t.flow, value("flow_temperature")) : "",
+    ].filter(Boolean).slice(0, 2);
+    if (!lines.length && this._known(fuelObj)) lines.push(this._readoutText(r.fuel, t.fuel, this._format(fuelObj)));
+    const cells = [
+      r.fuel ? this._cell(r.fuel, this._format(fuelObj), t.fuel) : "",
+      r.return_temperature ? this._cell(r.return_temperature, `${this._degrees(value("return_temperature"))} °C`, t.returnTemp) : "",
+    ].filter(Boolean);
     return `
       <section class="column hvac">
         ${this._cardTop(this._name(t.boiler, unit), unit)}
-        <div class="art"><div class="art-box">${boilerScene(fuelObj?.state)}<div class="readout active">${this._readoutText(r.fuel, t.fuel, this._format(fuelObj))}</div></div></div>
-        <div class="status off">${this._historyLink(r.heating_role, this._format(roleObj))}</div>
-        <div class="label info">${escapeHtml(t.noLiveValues)}</div>
+        <div class="art"><div class="art-box">${boilerScene(tone, fuelObj?.state)}<div class="readout${tone === "off" ? "" : " active"}">${lines.join("")}</div></div></div>
+        ${this._statusLine(unit, tone)}
+        ${cells.length ? `<div class="row split">${cells.join("")}</div>` : ""}
       </section>`;
   }
 
@@ -1452,7 +1462,6 @@ const STYLE = `
   .relation { text-align: right; max-width: 62%; }
   .comfort { margin-top: 2px; }
   .warm { color: var(--sc-heat); }
-  .info { text-align: center; }
   .holo-head.tabs { display: flex; gap: 10px; }
   .holo-head .tab { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding-bottom: 1px; }
   .holo-head .tab.active { color: var(--primary-text-color); box-shadow: inset 0 -1px 0 var(--sc-line); }
@@ -1480,6 +1489,7 @@ const STYLE = `
   .tank .lamp { fill: var(--sc-face-3); stroke: var(--sc-soft); stroke-width: 0.6; }
   .tank .lamp.on { fill: var(--sc-heat); stroke: var(--sc-heat); }
   .boiler .flame { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.9; }
+  .boiler .flame.on { fill: var(--sc-heat); fill-opacity: 0.35; stroke: var(--sc-heat); }
   .boiler .lump { fill: var(--sc-soft); }
 `;
 

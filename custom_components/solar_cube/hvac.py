@@ -2,11 +2,10 @@
 
 The OpenEMS units are found in the live data by their channels (see
 api.is_hvac_device), so a site gets entities for however many it has, and a unit
-added later gets its entities without a restart; a boiler or a hot water
-cylinder that only the profile declares gets a device too (hvac_model). Each unit
-is a device of its own with a few read-only entities; an entity is added once
-the unit reports what it shows, so a driver without a fan speed or a power
-reading gets no empty entity for it. Every entity carries the unit's id, number,
+added later gets its entities without a restart. Each unit is a device of its
+own with a few read-only entities; an entity is added once the unit reports
+what it shows, so a driver without a fan speed or a power reading gets no empty
+entity for it. Every entity carries the unit's id, number,
 kind and its role as attributes: the HVAC panel's card finds the units through
 those, whatever the entity ids have been renamed to.
 """
@@ -15,7 +14,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from .api import HEATING_ELEMENT_PHASE_POWERS, is_sg_ready, water_heater_signature
+from .api import (
+    BOILER_RELAY,
+    BOILER_TEMPERATURE,
+    BURNER_FLAG,
+    HEATING_ELEMENT_PHASE_POWERS,
+    is_sg_ready,
+    water_heater_signature,
+)
 from .const import DOMAIN
 from .coordinator import SolarCubeHvacCoordinator
 from .hvac_model import KINDS
@@ -108,9 +114,18 @@ def _flag(value: Any) -> bool | None:
 
 
 def switched_on(fields: dict[str, Any]) -> bool | None:
-    """The unit's on/off switch, or the water heater controller's heater."""
+    """The unit's on/off switch, the water heater controller's heater or the
+    relay that enables a boiler."""
 
-    return _flag(fields.get("OnOff", fields.get("HeaterOn")))
+    if "OnOff" in fields or "HeaterOn" in fields:
+        return _flag(fields.get("OnOff", fields.get("HeaterOn")))
+    relay = _flags(fields, BOILER_RELAY)
+    return any(relay) if relay else None
+
+
+def burner_on(fields: dict[str, Any]) -> bool | None:
+    burner = _flags(fields, BURNER_FLAG)
+    return any(burner) if burner else None
 
 
 def hvac_mode(fields: dict[str, Any]) -> str | None:
@@ -202,11 +217,37 @@ def _sg_ready_unit_state(fields: dict[str, Any]) -> str | None:
     return {"lock": "off", "normal": "on"}.get(state, "heating")
 
 
+def _flags(fields: dict[str, Any], pattern: Any) -> list[bool]:
+    flags = [_flag(value) for channel, value in fields.items() if pattern.match(channel)]
+    return [flag for flag in flags if flag is not None]
+
+
+def _boiler_state(fields: dict[str, Any]) -> str | None:
+    """A boiler heats while its burner (flame) is on; its relay says on or off."""
+
+    burner = _flags(fields, BURNER_FLAG)
+    if any(burner):
+        return "heating"
+    relay = _flags(fields, BOILER_RELAY)
+    if relay:
+        return "on" if any(relay) else "off"
+    return "off" if burner else None
+
+
+def boiler_temperature(fields: dict[str, Any]) -> float | None:
+    """The boiler's water temperature: its first Boiler...Temperature channel."""
+
+    channel = next((c for c in sorted(fields) if BOILER_TEMPERATURE.match(c)), None)
+    return None if channel is None else deci_celsius(fields.get(channel))
+
+
 def hvac_state(fields: dict[str, Any], info: dict[str, Any]) -> str | None:
     if communication_failed(fields):
         return "no_connection"
     if info.get("kind") == "water_heater":
         return _water_heater_state(fields)
+    if info.get("kind") == "boiler":
+        return _boiler_state(fields)
     on = switched_on(fields)
     if on is None:
         return _sg_ready_unit_state(fields)
@@ -277,8 +318,8 @@ def unit_name(unit: str, info: dict[str, Any]) -> str:
 
     kind = info.get("kind")
     if kind == "boiler":
-        return "Boiler"
-    if kind == "water_heater":
+        base = "Boiler"
+    elif kind == "water_heater":
         base = "Water Heater"
     elif info.get("type") == "split":
         base = "Air Conditioner"
@@ -298,9 +339,8 @@ def sort_key(unit: str, info: dict[str, Any]) -> tuple[int, int, str]:
 class SolarCubeHvacEntity(CoordinatorEntity[SolarCubeHvacCoordinator]):
     """Common base of the entities of one HVAC unit.
 
-    An OpenEMS unit is unavailable while the live data has no value of it (the
-    component was removed, or OpenEMS stopped writing); a declared one while the
-    profile or the options no longer declare it.
+    Unavailable while the live data has no value of the unit (the component was
+    removed, or OpenEMS stopped writing).
     """
 
     _attr_should_poll = False
@@ -322,7 +362,6 @@ class SolarCubeHvacEntity(CoordinatorEntity[SolarCubeHvacCoordinator]):
         self._role = role
         info = self._info or {}
         self._kind = info.get("kind")
-        self._declared = device not in ((coordinator.data or {}).get("devices") or {})
         device_name = f"{entry.title} {unit_name(device, info)}"
         self._attr_unique_id = f"{unique_id_prefix}_{device}_{role}"
         self._attr_name = f"{device_name} {name}"
@@ -344,10 +383,7 @@ class SolarCubeHvacEntity(CoordinatorEntity[SolarCubeHvacCoordinator]):
 
     @property
     def _fields(self) -> dict[str, Any] | None:
-        fields = ((self.coordinator.data or {}).get("devices") or {}).get(self._device)
-        if fields is None and self._declared and self._info is not None:
-            return {}
-        return fields
+        return ((self.coordinator.data or {}).get("devices") or {}).get(self._device)
 
     @property
     def _controller(self) -> dict[str, Any] | None:
@@ -405,7 +441,9 @@ def async_add_hvac_entities(
         entities: list[Entity] = []
         for unit in sorted(units, key=lambda unit: sort_key(unit, units[unit])):
             info = units[unit]
-            fields = devices.get(unit, {})
+            fields = devices.get(unit)
+            if fields is None:
+                continue
             controller = controller_for(fields, info, controllers)
             for description in descriptions:
                 if (unit, description.key) in added:
