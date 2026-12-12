@@ -535,6 +535,26 @@ def _prune_backups(pattern_dir: Path, prefix: str) -> None:
             stale.unlink()
 
 
+# Earlier shipped versions of each automation, as sha256 of their content
+# (_automation_fingerprint). An installed automation still exactly like one of
+# them was never edited, so a newer shipped version replaces it on start; an
+# edited one is left alone. Add the old version here whenever a shipped
+# automation changes.
+PREVIOUS_SHIPPED_AUTOMATIONS: dict[str, frozenset[str]] = {
+    # v0.1.0-v0.4.x: added the alert again after every restart.
+    "solar_cube_meteoalert": frozenset(
+        {"678cb63376d87b63be30e5250939ef38e00ac6a346856bf25c94f1edfb0aa23a"}
+    ),
+}
+
+
+def _automation_fingerprint(automation: dict[str, Any]) -> str:
+    """sha256 of an automation's content, independent of key order."""
+    return hashlib.sha256(
+        json.dumps(automation, sort_keys=True, ensure_ascii=False, default=str).encode()
+    ).hexdigest()
+
+
 async def _async_ensure_automations(
     hass: HomeAssistant, update: bool = False
 ) -> bool:
@@ -542,9 +562,10 @@ async def _async_ensure_automations(
 
     Best-effort merge of shipped automations from the packaged
     ``dashboards/automations.yaml``, deduplicated by non-empty 'id' (preferred)
-    or 'alias'. Existing automations are left alone unless ``update`` is set, in
-    which case a shipped automation replaces the local one with the same id --
-    otherwise there is no way to pick up a corrected automation.
+    or 'alias'. An existing automation is replaced by the shipped one with the
+    same id when ``update`` is set, or when it is still exactly an earlier
+    shipped version (PREVIOUS_SHIPPED_AUTOMATIONS); otherwise it is left alone,
+    as the user may have edited it.
     """
 
     domain_data = _domain_data(hass)
@@ -583,16 +604,20 @@ async def _async_ensure_automations(
             automation_id = str(automation.get("id") or "").strip()
             automation_alias = str(automation.get("alias") or "").strip()
 
-            # Replace by id when re-applying, otherwise leave it alone.
+            # Replace by id when re-applying, or when it is an unedited earlier
+            # shipped version; otherwise leave it alone.
             if automation_id and automation_id in existing_ids:
-                if not update:
-                    continue
+                previous = PREVIOUS_SHIPPED_AUTOMATIONS.get(automation_id, frozenset())
                 for index, current in enumerate(existing):
-                    if str(current.get("id") or "").strip() == automation_id:
-                        if current != automation:
-                            existing[index] = automation
-                            changed = True
-                        break
+                    if str(current.get("id") or "").strip() != automation_id:
+                        continue
+                    if current != automation and (
+                        update or _automation_fingerprint(current) in previous
+                    ):
+                        existing[index] = automation
+                        changed = True
+                        LOGGER.info("Updated the shipped automation %s", automation_id)
+                    break
                 continue
             if (
                 not automation_id

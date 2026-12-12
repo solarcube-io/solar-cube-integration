@@ -396,6 +396,76 @@ class TestAutomations:
         assert next(a for a in written if a["id"] == "mine")["alias"] == "Mine"
 
 
+class TestShippedAutomationUpdate:
+    """The meteoalert automation added the alert again after every restart; the
+    fixed version replaces the v0.1.0 one on start unless the user edited it."""
+
+    V0_1_0: ClassVar[dict] = {
+        "id": "solar_cube_meteoalert",
+        "alias": "Meteoalert",
+        "description": "Create a new calendar event when a new Meteoalert is issued",
+        "triggers": [
+            {"entity_id": ["binary_sensor.meteoalarm"], "from": None, "to": "on", "trigger": "state"}
+        ],
+        "conditions": [],
+        "actions": [
+            {
+                "target": {"entity_id": "calendar.solar_cube"},
+                "metadata": {},
+                "data": {
+                    "start_date_time": "{{ as_datetime(state_attr('binary_sensor.meteoalarm', 'effective')).strftime('%Y-%m-%d %H:%M:%S') }}",
+                    "end_date_time": "{{ as_datetime(state_attr('binary_sensor.meteoalarm', 'expires')).strftime('%Y-%m-%d %H:%M:%S') }}",
+                    "summary": "{{ state_attr('binary_sensor.meteoalarm', 'instruction') }}",
+                    "description": "{{ state_attr('binary_sensor.meteoalarm', 'description') }}",
+                    "location": "{{ state_attr('binary_sensor.meteoalarm', 'headline') }}",
+                },
+                "action": "calendar.create_event",
+            }
+        ],
+        "mode": "single",
+    }
+
+    @pytest.fixture
+    def config_dir(self, hass, tmp_path):
+        hass.config.config_dir = str(tmp_path)
+        return tmp_path
+
+    def _installed(self, config_dir):
+        return yaml.safe_load((config_dir / "automations.yaml").read_text())
+
+    def test_v0_1_0_fingerprint_is_recognised(self) -> None:
+        assert sc._automation_fingerprint(self.V0_1_0) in sc.PREVIOUS_SHIPPED_AUTOMATIONS[
+            "solar_cube_meteoalert"
+        ]
+
+    async def test_the_old_shipped_version_is_replaced_on_start(self, hass, config_dir) -> None:
+        (config_dir / "automations.yaml").write_text(
+            yaml.safe_dump([{"id": "mine", "alias": "Mine", "action": []}, self.V0_1_0], sort_keys=False)
+        )
+        assert await sc._async_ensure_automations(hass) is True
+
+        installed = self._installed(config_dir)
+        meteo = next(a for a in installed if a["id"] == "solar_cube_meteoalert")
+        actions = [a.get("action") for a in meteo["actions"]]
+        assert "calendar.get_events" in actions
+        assert actions.index("calendar.get_events") < actions.index("calendar.create_event")
+        assert any(a.get("condition") == "template" for a in meteo["actions"])
+        assert next(a for a in installed if a["id"] == "mine")["alias"] == "Mine"
+
+    async def test_an_edited_version_is_left_alone(self, hass, config_dir) -> None:
+        edited = {**self.V0_1_0, "alias": "Meteoalert (mine)"}
+        (config_dir / "automations.yaml").write_text(yaml.safe_dump([edited], sort_keys=False))
+        assert await sc._async_ensure_automations(hass) is False
+        assert self._installed(config_dir) == [edited]
+
+    async def test_the_current_version_is_not_rewritten(self, hass, config_dir) -> None:
+        await sc._async_ensure_automations(hass)
+        before = (config_dir / "automations.yaml").read_text()
+        sc._domain_data(hass).pop(C.DATA_AUTOMATIONS_IMPORTED, None)
+        assert await sc._async_ensure_automations(hass) is False
+        assert (config_dir / "automations.yaml").read_text() == before
+
+
 class TestOptionalDashboards:
     EV = "solar-cube-ev"
 
