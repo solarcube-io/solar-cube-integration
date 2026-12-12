@@ -138,6 +138,11 @@ const FLOW_THRESHOLD_W = 30;
 // Animations restart whenever the card re-renders; every one of them repeats
 // within this period, so a delay taken from the clock keeps them running smoothly.
 const ANIMATION_PERIOD_MS = 1600;
+// The 0s and 1s running across the Solar Cube's front: one loop of the digits,
+// its width in the scene's units and the time it takes to pass.
+const BITS = "100110101110010100111010001101";
+const BITS_WIDTH = 108;
+const BITS_PERIOD_MS = 12800;
 // The plan bar of the EMS card: 24 h from now (the sensor's "upcoming" reaches
 // that far), marked at these hours.
 const PLAN_HORIZON_H = 24;
@@ -268,15 +273,30 @@ function pylonScene(phases) {
 
 /* The Solar Cube device, low and wide like the real one, with its logo on top
  * and a light strip along its base that shows the advice level now. Light
- * beams rise from the logo to the hologram panel above it, moving while there
- * is advice to show. */
+ * beams rise from the logo to the hologram panel above it, and 0s and 1s run
+ * from right to left above the strip (the EMS analysing its data); both move
+ * while there is advice to show. */
 function solarCubeScene(level) {
   const logo = pts([[98.5, 21.3], [110.5, 21.3], [115.5, 18.3], [103.5, 18.3]]);
   const beam = (x) => `M 107 19.8 L ${x} 0`;
   const moving = level === null ? "" : [64, 150].map((x) => flow(beam(x), "beam")).join("");
+  // Two copies side by side: when the first has passed, the second is where it started.
+  const bits = [73, 73 + BITS_WIDTH]
+    .map((x) => `<text x="${x}" y="45.8" textLength="${BITS_WIDTH}" lengthAdjust="spacing">${BITS}</text>`)
+    .join("");
   return `<svg class="illu device-scene l${level ?? "x"}" viewBox="0 0 200 58" aria-hidden="true">
+    <defs>
+      <linearGradient id="sc-bits-fade">
+        <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.18" stop-color="#fff"/>
+        <stop offset="0.82" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+      </linearGradient>
+      <mask id="sc-bits-window" maskUnits="userSpaceOnUse" x="73" y="39.5" width="54" height="7.5">
+        <rect x="73" y="39.5" width="54" height="7.5" fill="url(#sc-bits-fade)"/>
+      </mask>
+    </defs>
     ${prism(68, 24, 64, 30, "", 1.4)}
     <polygon class="logo" points="${logo}"/>
+    <g mask="url(#sc-bits-window)"><g class="bits${level === null ? "" : " run"}">${bits}</g></g>
     <path class="beam" d="${[22, 64, 150, 192].map(beam).join(" ")}"/>
     ${moving}
     <rect class="led${level !== null && level >= RECOMMENDED_LEVEL ? " pulse" : ""}" x="73" y="48" width="54" height="2.4" rx="1.2"/>
@@ -787,8 +807,9 @@ class SolarCubeEvCard extends HTMLElement {
       ? chargers.map((charger) => this._chargerColumn(charger, keys)).join("")
       : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;
     const phase = -((Date.now() % ANIMATION_PERIOD_MS) / 1000);
+    const bitsPhase = -((Date.now() % BITS_PERIOD_MS) / 1000);
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
-      <ha-card class="${this._dark ? "dark" : "light"}" style="--sc-phase:${phase.toFixed(3)}s">
+      <ha-card class="${this._dark ? "dark" : "light"}" style="--sc-phase:${phase.toFixed(3)}s;--sc-bits-phase:${bitsPhase.toFixed(3)}s">
         <div class="columns">${site}${columns}</div>
       </ha-card>`;
   }
@@ -910,7 +931,7 @@ const STYLE = `
   .illu .pulse { animation: sc-pulse 1.6s ease-in-out infinite; animation-delay: var(--sc-phase, 0s); }
   @keyframes sc-flow { to { stroke-dashoffset: -8; } }
   @keyframes sc-pulse { 50% { opacity: 0.45; } }
-  @media (prefers-reduced-motion: reduce) { .illu .flow, .illu .pulse { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .illu .flow, .illu .pulse, .illu .bits { animation: none; } }
 
   .scene { --sc-state: var(--sc-soft); }
   .scene.charging { --sc-state: var(--sc-ok); }
@@ -958,6 +979,10 @@ const STYLE = `
   .device-scene .logo { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
   .device-scene .beam { fill: none; stroke: var(--sc-soft); stroke-width: 0.7; stroke-dasharray: 1.5 2.5; }
   .device-scene .flow.beam { stroke: var(--sc-line); stroke-width: 1.4; stroke-dasharray: 2 6; }
+  .device-scene .bits { fill: var(--sc-line); opacity: 0.85; font: 500 6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .device-scene .bits.run { animation: sc-bits ${BITS_PERIOD_MS}ms linear infinite; animation-delay: var(--sc-bits-phase, 0s); }
+  .device-scene.lx .bits { opacity: 0.4; }
+  @keyframes sc-bits { to { transform: translateX(-${BITS_WIDTH}px); } }
   .device-scene .led { fill: var(--sc-soft); }
   .device-scene.l1 .led, .device-scene.l2 .led, .device-scene.l3 .led { fill: var(--sc-ok); }
   .device-scene.l1 .led { opacity: 0.35; }
