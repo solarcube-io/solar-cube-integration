@@ -342,6 +342,67 @@ class SolarCubeApi:
         }
         return parse_ev_fields(values)
 
+    async def async_get_charging_sessions(
+        self,
+        bucket: str,
+        chargers: Iterable[str],
+        threshold_w: float,
+        measurement: str = "data",
+        lookback: str = "-24h",
+    ) -> dict[str, dict[str, Any]]:
+        """Return when each charger last started charging and its energy since.
+
+        ``since`` is the time of the charger's last power reading below
+        ``threshold_w`` within ``lookback`` (UTC), None for a charger above it
+        throughout; ``charged_kwh`` is its energy from ``since`` (or the
+        lookback's start) to now. One query for the starts, one per charger for
+        the energy.
+        """
+
+        wanted = list(chargers)
+        if not wanted:
+            return {}
+        bucket_literal = self._bucket_literal(bucket)
+        measurement_literal = self._flux_str_literal(measurement)
+        flux = (
+            f"from(bucket: {bucket_literal}) "
+            f"|> range(start: {lookback}) "
+            f'|> filter(fn: (r) => r["_measurement"] == {measurement_literal}) '
+            f'|> filter(fn: (r) => contains(value: r["_field"], set: '
+            f"{self._field_set_literal(f'{charger}/ActivePower' for charger in wanted)})) "
+            f"|> filter(fn: (r) => float(v: r._value) < {float(threshold_w)}) "
+            "|> last()"
+        )
+        result = await self._async_query(flux, "charging_starts")
+        starts = {
+            record.get_field().split("/", 1)[0]: record.get_time()
+            for table in result
+            for record in table.records
+        }
+        sessions: dict[str, dict[str, Any]] = {}
+        for charger in wanted:
+            since = starts.get(charger)
+            start = (
+                f"time(v: {self._flux_str_literal(since.isoformat())})" if since else lookback
+            )
+            flux = (
+                f"from(bucket: {bucket_literal}) "
+                f"|> range(start: {start}) "
+                f'|> filter(fn: (r) => r["_measurement"] == {measurement_literal}) '
+                f'|> filter(fn: (r) => r["_field"] == '
+                f"{self._flux_str_literal(f'{charger}/ActivePower')}) "
+                "|> toFloat() |> integral(unit: 1h)"
+            )
+            result = await self._async_query(flux, "charging_energy")
+            watt_hours = next(
+                (record.get_value() for table in result for record in table.records), None
+            )
+            sessions[charger] = {
+                "since": since,
+                "charged_kwh": max(0.0, float(watt_hours or 0.0)) / 1000.0,
+            }
+        return sessions
+
     async def async_get_load_advice(
         self, bucket: str, hass_timezone: str
     ) -> dict[str, list[dict[str, Any]]]:

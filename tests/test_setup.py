@@ -55,6 +55,7 @@ def mock_api():
         api.async_get_forecast = AsyncMock(return_value=[])
         api.async_get_optimal_actions = AsyncMock(return_value=[])
         api.async_get_load_advice = AsyncMock(return_value={})
+        api.async_get_charging_sessions = AsyncMock(return_value={})
         api.async_get_ev_chargers = AsyncMock(
             return_value={"chargers": {}, "controllers": {}}
         )
@@ -289,6 +290,7 @@ class TestFrontendInstallerNeverRunsUnderTest:
             api.async_get_forecast = AsyncMock(return_value={})
             api.async_get_optimal_actions = AsyncMock(return_value={})
             api.async_get_load_advice = AsyncMock(return_value={})
+            api.async_get_charging_sessions = AsyncMock(return_value={})
             api.async_get_ev_chargers = AsyncMock(
                 return_value={"chargers": {}, "controllers": {}}
             )

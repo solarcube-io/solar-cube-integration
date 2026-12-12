@@ -44,7 +44,10 @@ const TEXTS = {
     chargeNowUntil: "Full power now, until",
     nextWindow: "Next full-power charging window",
     noWindow: "No full-power charging window in the next 24 h",
-    noWindowShort: "none in 24 h",
+    soon: "soon",
+    over24h: "over 24 h ago",
+    perCharge: (total) => `at ~${total} kWh a charge`,
+    sinceStart: "Energy since the charge started",
     planHint: "Tap the bar for the times",
     unknownLevel: "no plan",
     levels: ["no", "rather not", "rather yes", "yes"],
@@ -96,7 +99,10 @@ const TEXTS = {
     chargeNowUntil: "Pełna moc teraz, do",
     nextWindow: "Następne okno ładowania z pełną mocą",
     noWindow: "Brak okna ładowania z pełną mocą w ciągu 24 h",
-    noWindowShort: "brak w 24 h",
+    soon: "wkrótce",
+    over24h: "ponad 24 h temu",
+    perCharge: (total) => `przy ~${total} kWh na ładowanie`,
+    sinceStart: "Energia od startu ładowania",
     planHint: "Kliknij pasek, aby zobaczyć godziny",
     unknownLevel: "brak planu",
     levels: ["nie", "raczej nie", "raczej tak", "tak"],
@@ -135,6 +141,8 @@ const ANIMATION_PERIOD_MS = 1600;
 const PLAN_HORIZON_H = 24;
 const PLAN_TICKS_H = [0, 3, 6, 12, 24];
 const HOUR_MS = 3600 * 1000;
+// The card re-draws itself this often even without a state change.
+const REFRESH_MS = 30 * 1000;
 
 function num(stateObj) {
   if (!stateObj) return null;
@@ -148,7 +156,7 @@ function escapeHtml(value) {
 
 /* ---- Illustrations ------------------------------------------------------
  * Line art in one oblique projection (depth goes up and to the right), with
- * translucent faces, every object standing on the same round floor. Colours
+ * translucent faces. Colours
  * come from the --sc-* variables the card sets for the light or dark theme. */
 
 const DEPTH = [10, -6];
@@ -165,21 +173,6 @@ function prism(x, y, w, h, cls = "", depth = 1) {
   return `<g class="prism ${cls}"><polygon class="face top" points="${top}"/><polygon class="face side" points="${side}"/><rect class="face front" x="${x}" y="${y}" width="${w}" height="${h}"/></g>`;
 }
 
-function floor(cx, cy, rx, ry) {
-  const spokes = [];
-  for (let deg = 0; deg < 360; deg += 30) {
-    const rad = (deg * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    spokes.push(`<line x1="${r1(cx + rx * 0.38 * c)}" y1="${r1(cy + ry * 0.38 * s)}" x2="${r1(cx + rx * c)}" y2="${r1(cy + ry * s)}"/>`);
-  }
-  return `<g class="floor">
-    <ellipse class="disc" cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>
-    <ellipse class="ring" cx="${cx}" cy="${cy}" rx="${r1(rx * 0.7)}" ry="${r1(ry * 0.7)}"/>
-    <ellipse class="ring" cx="${cx}" cy="${cy}" rx="${r1(rx * 0.38)}" ry="${r1(ry * 0.38)}"/>
-    ${spokes.join("")}
-  </g>`;
-}
 
 /* Moving dashes along a path; `reverse` runs them from its end to its start. */
 function flow(d, cls, reverse = false) {
@@ -208,7 +201,7 @@ function carSvg() {
   </g>`;
 }
 
-/* A charging station on its floor; a car on the bay when a vehicle is plugged
+/* A charging station; a car on the bay when a vehicle is plugged
  * in, an empty marked bay otherwise. `tone` colours its light bar and socket. */
 function chargerScene(tone, connected) {
   // The cable leaves the socket: to the car's charge port, or hanging down with the plug docked.
@@ -222,8 +215,7 @@ function chargerScene(tone, connected) {
   const bay = connected
     ? carSvg()
     : `<polygon class="bay" points="${pts([[104, 138], [212, 138], [222, 128], [114, 128]])}"/>`;
-  return `<svg class="illu scene ${tone}" viewBox="0 8 240 140" aria-hidden="true">
-    ${floor(120, 131, 114, 15)}
+  return `<svg class="illu scene ${tone}" viewBox="0 6 240 134" aria-hidden="true">
     ${bay}
     ${prism(32, 122, 40, 4, "base")}
     ${prism(36, 22, 32, 100)}
@@ -260,8 +252,7 @@ function pylonScene(phases) {
     .map((x) => `<line class="edge" x1="${x}" y1="44" x2="${x}" y2="54"/>` +
       [47, 49.6, 52.2].map((y) => `<ellipse class="disc-ins" cx="${x}" cy="${y}" rx="2.6" ry="0.9"/>`).join(""))
     .join("");
-  return `<svg class="illu" viewBox="6 16 148 130" aria-hidden="true">
-    ${floor(62, 131, 58, 11)}
+  return `<svg class="illu" viewBox="6 14 148 118" aria-hidden="true">
     <path class="far" d="${legs} ${bracing}" transform="translate(${DEPTH[0]} ${DEPTH[1]})"/>
     ${prism(38, 124, 9, 3, "base", 0.6)}${prism(74, 124, 9, 3, "base", 0.6)}
     <path class="frame" d="${legs}"/>
@@ -292,8 +283,7 @@ function cubeScene(level, levelsAhead) {
     return `<path d="M ${r1(x0)} ${r1(y0)} A ${radius} ${radius} 0 0 1 ${r1(x1)} ${r1(y1)}"/>`;
   };
   const recommended = level !== null && level >= RECOMMENDED_LEVEL;
-  return `<svg class="illu cube-scene${recommended ? " go" : ""}" viewBox="10 16 128 130" aria-hidden="true">
-    ${floor(74, 131, 58, 11)}
+  return `<svg class="illu cube-scene${recommended ? " go" : ""}" viewBox="10 14 128 118" aria-hidden="true">
     ${prism(38, 72, 50, 50, "", 3)}
     <rect class="screen" x="43" y="77" width="40" height="23" rx="2"/>
     <line class="axis" x1="45" y1="97.5" x2="81" y2="97.5"/>
@@ -324,8 +314,7 @@ function houseScene(loadShare, pvShare) {
   const sideWindow = (s0, s1) => `<polygon class="window" points="${pts([sidePoint(s0, 0.3), sidePoint(s1, 0.3), sidePoint(s1, 0.56), sidePoint(s0, 0.56)])}"/>`;
   const glow = r1(0.12 + 0.7 * clamp01(loadShare));
   const pvGlow = r1(0.25 + 0.6 * clamp01(pvShare));
-  return `<svg class="illu house-scene" viewBox="6 16 128 130" aria-hidden="true" style="--sc-window:${glow};--sc-panel:${pvGlow}">
-    ${floor(70, 131, 60, 11)}
+  return `<svg class="illu house-scene" viewBox="6 14 128 118" aria-hidden="true" style="--sc-window:${glow};--sc-panel:${pvGlow}">
     <polygon class="face top" points="${pts([[24, 74], apex, [apex[0] + dx, apex[1] + dy], [24 + dx, 74 + dy]])}"/>
     <polygon class="face side" points="${pts([eave, [eave[0] + dx, eave[1] + dy], [eave[0] + dx, 124 + dy], [80, 124]])}"/>
     <polygon class="face top" points="${pts([apex, [apex[0] + dx, apex[1] + dy], [eave[0] + dx, eave[1] + dy], eave])}"/>
@@ -354,6 +343,16 @@ class SolarCubeEvCard extends HTMLElement {
         this._render();
       });
     }
+  }
+
+  connectedCallback() {
+    // Times move on without a state change (the plan bar, the estimated ends).
+    this._timer = window.setInterval(() => this._render(), REFRESH_MS);
+  }
+
+  disconnectedCallback() {
+    window.clearInterval(this._timer);
+    this._timer = undefined;
   }
 
   getCardSize() {
@@ -466,7 +465,23 @@ class SolarCubeEvCard extends HTMLElement {
     return "idle";
   }
 
-  _chargerColumn(charger, chargeWindow) {
+  /* Start and estimated end of the charge in progress: the start is when the
+   * charger last rose from below the minimum power (or zero), the end the energy
+   * of one charge less what it has taken since, at the current power. */
+  _sessionTimes(powerObj, plugged, chargeKwh) {
+    const t = this._t;
+    const attrs = powerObj?.attributes || {};
+    if (!plugged || attrs.charged_kwh === null || attrs.charged_kwh === undefined) {
+      return { start: "—", stop: "—", note: "" };
+    }
+    const start = attrs.charging_since ? this._time(attrs.charging_since) : t.over24h;
+    const end = attrs.estimated_end ? Date.parse(attrs.estimated_end) : null;
+    const stop = end === null ? "—" : end <= Date.now() + 60000 ? t.soon : `≈ ${this._time(end)}`;
+    const note = Number.isFinite(chargeKwh) && chargeKwh > 0 ? t.perCharge(Math.round(chargeKwh)) : "";
+    return { start, stop, note };
+  }
+
+  _chargerColumn(charger, keys) {
     const t = this._t;
     const r = charger.roles;
     const status = this._state(r.status);
@@ -475,7 +490,11 @@ class SolarCubeEvCard extends HTMLElement {
     const power = this._power(watts);
     const connected = this._state(r.vehicle_connected);
     const problem = this._state(r.problem);
-    const session = num(this._state(r.session_energy));
+    // While charging, the energy since the charge started (from the power
+    // history); the charger's own session counter otherwise.
+    const charged = Number(this._state(r.power)?.attributes?.charged_kwh);
+    const charging = this._state(r.power)?.attributes?.charged_kwh != null && Number.isFinite(charged);
+    const session = charging ? charged : num(this._state(r.session_energy));
     const total = num(this._state(r.total_energy));
     const limit = this._powerText(num(this._state(r.charge_power_limit)));
     const mode = this._state(r.charge_mode);
@@ -485,14 +504,9 @@ class SolarCubeEvCard extends HTMLElement {
     const plugged = connected ? connected.state === "on" : tone !== "idle";
     // The status already says "no vehicle"; the line below only adds a plugged-in vehicle.
     const connectedText = connected?.state === "on" && status?.state !== "ready" ? t.vehicleConnected : "";
-    // The plan's charging window only concerns a charger Solar Cube controls.
     const managed = smart && smart.state !== "not_managed";
-    // Times only for a charger Solar Cube controls and with a vehicle plugged in.
-    const times = !managed || !plugged
-      ? { start: "—", stop: "—" }
-      : chargeWindow.start === "--:--"
-        ? { start: t.noWindowShort, stop: t.noWindowShort }
-        : chargeWindow;
+    const chargeKwh = Number(this._state(keys.ev_phase_limit)?.attributes?.charge_energy_kwh);
+    const times = this._sessionTimes(this._state(r.power), plugged, chargeKwh);
     const targetText = target !== null && target !== undefined && managed
       ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._powerText(Number(target)))}</span>`
       : "";
@@ -514,7 +528,7 @@ class SolarCubeEvCard extends HTMLElement {
           problem?.state === "on" ? `<span class="bad">${escapeHtml(t.problem)}</span>` : "",
         ].filter(Boolean).join(" · ")}</div>
         <div class="row split">
-          <div><div class="big">${session === null ? "--" : session.toFixed(2)} kWh</div><div class="label">${escapeHtml(t.sessionEnergy)}</div></div>
+          <div><div class="big">${session === null ? "--" : session.toFixed(charging ? 1 : 2)} kWh</div><div class="label">${escapeHtml(charging ? t.sinceStart : t.sessionEnergy)}</div></div>
           <div><div class="big">${escapeHtml(this._format(mode))}</div><div class="label">${escapeHtml(t.mode)}</div></div>
         </div>
         <div class="row smart">
@@ -523,7 +537,7 @@ class SolarCubeEvCard extends HTMLElement {
           <div class="label">${escapeHtml(t.smart)}</div></div>
         </div>
         <div class="row time"><ha-icon icon="mdi:timer-play-outline"></ha-icon><span>${escapeHtml(t.start)}</span><span class="clock">${escapeHtml(times.start)}</span></div>
-        <div class="row time"><ha-icon icon="mdi:timer-stop-outline"></ha-icon><span>${escapeHtml(t.stop)}</span><span class="clock">${escapeHtml(times.stop)}</span></div>
+        <div class="row time"><ha-icon icon="mdi:timer-stop-outline"></ha-icon><span>${escapeHtml(t.stop)}${times.note ? `<span class="label time-note">${escapeHtml(times.note)}</span>` : ""}</span><span class="clock">${escapeHtml(times.stop)}</span></div>
         <div class="foot">${escapeHtml(t.total)} ${total === null ? "--" : total.toFixed(1)} kWh · ${escapeHtml(t.limit)} ${escapeHtml(limit)}</div>
       </section>`;
   }
@@ -767,12 +781,11 @@ class SolarCubeEvCard extends HTMLElement {
       this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     }
     const { chargers, keys } = this._discover();
-    const chargeWindow = this._window(keys);
     // Top row: grid, EMS, house; the chargers below, one per column.
     const values = this._site(keys, chargers);
     const site = this._gridCard(keys, values) + this._emsCard(keys) + this._homeCard(keys, values);
     const columns = chargers.length
-      ? chargers.map((charger) => this._chargerColumn(charger, chargeWindow)).join("")
+      ? chargers.map((charger) => this._chargerColumn(charger, keys)).join("")
       : `<section class="column empty wide">${escapeHtml(this._t.noChargers)}</section>`;
     const phase = -((Date.now() % ANIMATION_PERIOD_MS) / 1000);
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
@@ -787,14 +800,14 @@ class SolarCubeEvCard extends HTMLElement {
 const STYLE = `
   ha-card { display: block; padding: 12px; background: var(--ha-card-background, var(--card-background-color)); }
   ha-card.light {
-    --sc-line: #0b6e88; --sc-soft: rgba(11, 110, 136, 0.38); --sc-floor: rgba(11, 110, 136, 0.16);
+    --sc-line: #0b6e88; --sc-soft: rgba(11, 110, 136, 0.38);
     --sc-face: rgba(11, 110, 136, 0.05); --sc-face-2: rgba(11, 110, 136, 0.11); --sc-face-3: rgba(11, 110, 136, 0.18);
     --sc-ok: #2e7d32; --sc-info: #1565c0; --sc-warn: #b45309; --sc-bad: #c62828; --sc-pv: #a87900; --sc-grid: #2f62c9;
     --sc-tile: color-mix(in srgb, var(--primary-text-color, #212121) 3%, var(--card-background-color, #fff));
     --sc-border: rgba(11, 110, 136, 0.16); --sc-glow: none;
   }
   ha-card.dark {
-    --sc-line: #5fd3ec; --sc-soft: rgba(95, 211, 236, 0.4); --sc-floor: rgba(95, 211, 236, 0.18);
+    --sc-line: #5fd3ec; --sc-soft: rgba(95, 211, 236, 0.4);
     --sc-face: rgba(95, 211, 236, 0.06); --sc-face-2: rgba(95, 211, 236, 0.12); --sc-face-3: rgba(95, 211, 236, 0.2);
     --sc-ok: #5cc461; --sc-info: #5aa9f5; --sc-warn: #f5a524; --sc-bad: #ff6b5e; --sc-pv: #f2c94c; --sc-grid: #6c9cf0;
     --sc-tile: color-mix(in srgb, #5fd3ec 5%, var(--card-background-color, #1c1c1c));
@@ -815,7 +828,7 @@ const STYLE = `
   .art { display: flex; justify-content: center; }
   /* No taller than the pictures of the top row (150 px); the power and current
    * sit above the car, over the right part of the picture. */
-  .art-box { position: relative; width: min(100%, 258px); aspect-ratio: 240 / 140; }
+  .art-box { position: relative; width: min(100%, 269px); aspect-ratio: 240 / 134; }
   .art-box svg { width: 100%; height: 100%; }
   .readout { position: absolute; left: 42%; right: 0; top: 2%; text-align: center; color: var(--secondary-text-color); }
   .readout.active { color: var(--primary-text-color); }
@@ -832,12 +845,13 @@ const STYLE = `
   .big { font-size: 1.25em; font-weight: 600; }
   .label { color: var(--secondary-text-color); font-size: 0.8em; }
   .value { font-weight: 600; }
-  .time span:first-of-type { flex: 1; }
+  .time span:first-of-type { flex: 1; display: flex; flex-direction: column; }
+  .time-note { font-size: 0.75em; }
   .clock { font-variant-numeric: tabular-nums; background: var(--card-background-color); border: 1px solid var(--sc-border); border-radius: 8px; padding: 2px 8px; }
   .foot { color: var(--secondary-text-color); font-size: 0.75em; text-align: center; }
   .site-body { display: flex; align-items: center; gap: 10px; flex: 1; }
   .site-art { flex: none; }
-  .site-art svg { height: 150px; width: auto; }
+  .site-art svg { height: 138px; width: auto; }
   .site-data { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .big-power { font-size: 2em; font-weight: 300; line-height: 1.1; font-variant-numeric: tabular-nums; }
   .unit { color: var(--secondary-text-color); font-size: 0.6em; margin-left: 3px; }
@@ -883,8 +897,6 @@ const STYLE = `
   .illu .face { fill: var(--sc-face); stroke: var(--sc-line); stroke-width: 1.1; stroke-linejoin: round; }
   .illu .face.side { fill: var(--sc-face-2); }
   .illu .face.top { fill: var(--sc-face-3); }
-  .illu .floor .disc { fill: var(--sc-face); stroke: var(--sc-soft); stroke-width: 0.8; }
-  .illu .floor .ring, .illu .floor line { fill: none; stroke: var(--sc-floor); stroke-width: 0.6; }
   .illu .edge { fill: none; stroke: var(--sc-line); stroke-width: 0.8; stroke-linecap: round; }
   .illu .frame { fill: none; stroke: var(--sc-line); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   .illu .far { fill: none; stroke: var(--sc-soft); stroke-width: 0.7; }

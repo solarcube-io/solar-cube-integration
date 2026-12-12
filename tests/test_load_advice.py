@@ -369,6 +369,7 @@ class TestSetup:
             api.async_get_load_advice = (
                 advice if isinstance(advice, AsyncMock) else AsyncMock(return_value=advice)
             )
+            api.async_get_charging_sessions = AsyncMock(return_value={})
             api.async_get_ev_chargers = AsyncMock(
                 return_value={"chargers": {}, "controllers": {}}
             )

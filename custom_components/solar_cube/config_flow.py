@@ -13,6 +13,7 @@ from .const import (
     CONF_CONFIGURE_ENERGY_DASHBOARD,
     CONF_DASHBOARD_EV,
     CONF_DATA_BUCKET,
+    CONF_EV_CHARGE_ENERGY_KWH,
     CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
     CONF_IMPORT_DASHBOARDS,
@@ -23,6 +24,7 @@ from .const import (
     DEFAULT_AGENTS_BUCKET,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
     DEFAULT_DATA_BUCKET,
+    DEFAULT_EV_CHARGE_ENERGY_KWH,
     DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
     DEFAULT_IMPORT_DASHBOARDS,
@@ -279,6 +281,9 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                             CONF_EV_CHARGERS_IN_GRID_METER,
                             DEFAULT_EV_CHARGERS_IN_GRID_METER,
                         ),
+                        CONF_EV_CHARGE_ENERGY_KWH: user_input.get(
+                            CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
+                        ),
                         CONF_RUN_FRONTEND_INSTALLER: user_input.get(
                             CONF_RUN_FRONTEND_INSTALLER,
                             DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -371,6 +376,12 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
+                vol.Required(
+                    CONF_EV_CHARGE_ENERGY_KWH,
+                    default=current.get(
+                        CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=200)),
             }
         )
 

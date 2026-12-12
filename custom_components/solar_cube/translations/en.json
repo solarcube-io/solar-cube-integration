@@ -57,7 +57,8 @@
           "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
           "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)",
-          "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers"
+          "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers",
+          "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)"
         }
       }
     },

@@ -4,24 +4,31 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from datetime import datetime, timedelta
 from typing import Any
 
 from .api import SolarCubeApi, SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_DATA_BUCKET,
+    CONF_EV_CHARGE_ENERGY_KWH,
     CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
+    DEFAULT_EV_CHARGE_ENERGY_KWH,
     DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
     DOMAIN,
     EV_IDLE_UPDATE_INTERVAL,
+    EV_SESSION_UPDATE_INTERVAL,
     EV_UPDATE_INTERVAL,
     FORECAST_UPDATE_INTERVAL,
+    HEMS_EV_CHARGE_KWH_FIELD,
     LOAD_ADVICE_UPDATE_INTERVAL,
     OPTIMAL_ACTIONS_UPDATE_INTERVAL,
     PROFILE_BUCKET,
+    PROFILE_EV_DAILY_KWH_FIELD,
     PROFILE_EV_IN_GRID_METER_FIELD,
+    PROFILE_EV_MIN_POWER_FIELD,
     PROFILE_GRID_MAX_POWER_FIELD,
     PROFILE_MEASUREMENT,
     PROFILE_UPDATE_INTERVAL,
@@ -318,11 +325,63 @@ def chargers_in_grid_meter(configured: Any, profile_value: Any) -> bool:
     return True
 
 
+# A charger counts as charging from half of the EV's minimum power in the profile.
+CHARGING_THRESHOLD_SHARE = 0.5
+DEFAULT_CHARGING_THRESHOLD_W = 1000.0
+
+
+def _positive(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def charging_threshold_w(min_power_kw: Any) -> float:
+    """Return the power [W] above which a charger counts as charging."""
+
+    minimum = _positive(min_power_kw)
+    if minimum is None:
+        return DEFAULT_CHARGING_THRESHOLD_W
+    return minimum * 1000.0 * CHARGING_THRESHOLD_SHARE
+
+
+def charge_energy_kwh(configured: Any, hems_value: Any, profile_daily: Any) -> float | None:
+    """Return the energy of one charge of the car [kWh].
+
+    The configured value wins; else what hems_agent's plan works with (learned
+    from the chargers' sessions); else the profile's energy per day.
+    """
+
+    for value in (configured, hems_value, profile_daily):
+        if (energy := _positive(value)) is not None:
+            return energy
+    return None
+
+
+def estimated_end(
+    now: datetime, power_w: Any, charged_kwh: float, charge_kwh: float | None
+) -> datetime | None:
+    """Return when the charge ends at the current power, or None without a basis."""
+
+    power = _positive(power_w)
+    if power is None or charge_kwh is None:
+        return None
+    remaining_kwh = max(0.0, charge_kwh - charged_kwh)
+    return now + timedelta(hours=remaining_kwh / (power / 1000.0))
+
+
 class SolarCubeEvCoordinator(_SolarCubeCoordinator):
     """Coordinator for the EV chargers: their latest values and the phase limit.
 
     Data: ``{"chargers": {"evcs0": {...}}, "controllers": {"0": {...}},
-    "phase_limit_a": float | None, "chargers_in_grid_meter": bool}``. Polls as often as the live data while the
+    "phase_limit_a": float | None, "chargers_in_grid_meter": bool,
+    "charge_energy_kwh": float | None, "sessions": {"evcs0": {"since",
+    "charged_kwh", "estimated_end"}}}`` (sessions only for chargers charging
+    now). Polls as often as the live data while the
     site has chargers and every few minutes otherwise, so a site without any
     costs next to nothing.
     """
@@ -336,6 +395,10 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         super().__init__(hass, api, entry_data, "ev_chargers", EV_UPDATE_INTERVAL)
         self._profile: dict[str, Any] = {}
         self._profile_checked: Any = None
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self._sessions_checked: Any = None
+        self._sessions_for: set[str] = set()
+        self._hems_charge_kwh: Any = None
 
     async def _async_profile(self) -> dict[str, Any]:
         """The profile fields the EV panel uses, read at most every half hour."""
@@ -350,7 +413,12 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
             self._profile = await self.api.async_query_last_batch(
                 bucket=PROFILE_BUCKET,
                 measurement=PROFILE_MEASUREMENT,
-                fields=[PROFILE_GRID_MAX_POWER_FIELD, PROFILE_EV_IN_GRID_METER_FIELD],
+                fields=[
+                    PROFILE_GRID_MAX_POWER_FIELD,
+                    PROFILE_EV_IN_GRID_METER_FIELD,
+                    PROFILE_EV_DAILY_KWH_FIELD,
+                    PROFILE_EV_MIN_POWER_FIELD,
+                ],
                 range_start="-30d",
             )
         except SolarCubeApiRequestError as err:
@@ -376,5 +444,86 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
             ),
             profile.get(PROFILE_EV_IN_GRID_METER_FIELD),
         )
+        threshold = charging_threshold_w(profile.get(PROFILE_EV_MIN_POWER_FIELD))
+        charging = sorted(
+            charger
+            for charger, fields in data["chargers"].items()
+            if (_positive(fields.get("ActivePower")) or 0.0) >= threshold
+        )
+        await self._async_refresh_sessions(charging, threshold)
+        data["charge_energy_kwh"] = charge_energy_kwh(
+            self.entry_data.get(CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH),
+            self._hems_charge_kwh,
+            profile.get(PROFILE_EV_DAILY_KWH_FIELD),
+        )
+        data["sessions"] = self._session_values(
+            data["chargers"], charging, data["charge_energy_kwh"]
+        )
         return data
+
+    async def _async_refresh_sessions(self, charging: list[str], threshold: float) -> None:
+        """Read the charging starts and energies again every few minutes, and at
+        once when a charger starts charging."""
+        if not charging:
+            self._sessions = {}
+            self._sessions_for = set()
+            return
+        now = dt_util.utcnow()
+        if (
+            self._sessions_checked is not None
+            and now - self._sessions_checked < EV_SESSION_UPDATE_INTERVAL
+            and set(charging) <= self._sessions_for
+        ):
+            return
+        self._sessions_checked = now
+        self._sessions_for = set(charging)
+        try:
+            hems = await self.api.async_query_last_batch(
+                bucket=self.entry_data[CONF_AGENTS_BUCKET],
+                measurement="cs",
+                fields=[HEMS_EV_CHARGE_KWH_FIELD],
+                range_start="-3h",
+            )
+        except SolarCubeApiRequestError as err:
+            # Older hems_agent versions do not write it: the profile's value applies.
+            _LOGGER.debug("No EV charge energy from hems_agent: %s", err)
+        else:
+            self._hems_charge_kwh = hems.get(HEMS_EV_CHARGE_KWH_FIELD)
+        try:
+            sessions = await self.api.async_get_charging_sessions(
+                bucket=self.entry_data[CONF_DATA_BUCKET],
+                chargers=charging,
+                threshold_w=threshold,
+            )
+        except SolarCubeApiRequestError as err:
+            # The panel then shows no start and end; tried again next time.
+            _LOGGER.debug("Charging sessions not read: %s", err)
+            return
+        self._sessions = {
+            charger: {**session, "read_at": now} for charger, session in sessions.items()
+        }
+
+    def _session_values(
+        self,
+        chargers: dict[str, dict[str, Any]],
+        charging: list[str],
+        charge_kwh: float | None,
+    ) -> dict[str, dict[str, Any]]:
+        """Start, energy and estimated end of the chargers charging now. Between
+        two reads the energy grows with the current power."""
+        now = dt_util.utcnow()
+        values: dict[str, dict[str, Any]] = {}
+        for charger in charging:
+            session = self._sessions.get(charger)
+            if session is None:
+                continue
+            power = _positive(chargers[charger].get("ActivePower"))
+            hours = (now - session["read_at"]).total_seconds() / 3600.0
+            charged = session["charged_kwh"] + (power or 0.0) / 1000.0 * hours
+            values[charger] = {
+                "since": session["since"],
+                "charged_kwh": round(charged, 2),
+                "estimated_end": estimated_end(now, power, charged, charge_kwh),
+            }
+        return values
 

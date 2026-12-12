@@ -833,10 +833,18 @@ EV_SENSORS: tuple[SolarCubeEvSensorDescription, ...] = (
 )
 
 
+# The charging session the power sensor also describes (EV panel): when the
+# charger last started charging, the energy since and when the charge should end.
+SESSION_ATTRIBUTES = ("charging_since", "charged_kwh", "estimated_end")
+
+
 class SolarCubeEvSensor(SolarCubeEvChargerEntity, SensorEntity):
     """One value of one EV charger."""
 
     entity_description: SolarCubeEvSensorDescription
+    _unrecorded_attributes = SolarCubeEvChargerEntity._unrecorded_attributes | frozenset(
+        SESSION_ATTRIBUTES
+    )
 
     def __init__(
         self,
@@ -869,6 +877,17 @@ class SolarCubeEvSensor(SolarCubeEvChargerEntity, SensorEntity):
         fields = self._fields
         if fields is not None and self.entity_description.attributes is not None:
             attributes.update(self.entity_description.attributes(fields, self._controller))
+        if self.entity_description.key == "power":
+            session = ((self.coordinator.data or {}).get("sessions") or {}).get(self._charger)
+            since = (session or {}).get("since")
+            end = (session or {}).get("estimated_end")
+            attributes.update(
+                {
+                    "charging_since": since.isoformat() if since else None,
+                    "charged_kwh": (session or {}).get("charged_kwh"),
+                    "estimated_end": end.isoformat() if end else None,
+                }
+            )
         return attributes
 
 
@@ -901,5 +920,6 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
             "chargers_in_grid_meter": (self.coordinator.data or {}).get(
                 "chargers_in_grid_meter", True
             ),
+            "charge_energy_kwh": (self.coordinator.data or {}).get("charge_energy_kwh"),
         }
 

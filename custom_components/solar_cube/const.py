@@ -72,6 +72,9 @@ CONF_EV_PHASE_LIMIT_A: Final = "ev_phase_limit_a"
 # Whether the grid meter measures the EV chargers: "auto" follows hems_agent's
 # profile (flex_advice.ev.in_grid_meter), "yes"/"no" override it.
 CONF_EV_CHARGERS_IN_GRID_METER: Final = "ev_chargers_in_grid_meter"
+# The energy of one charge of the car [kWh] for the end estimate; 0 = hems_agent's.
+CONF_EV_CHARGE_ENERGY_KWH: Final = "ev_charge_energy_kwh"
+DEFAULT_EV_CHARGE_ENERGY_KWH: Final = 0
 EV_IN_GRID_METER_CHOICES: Final = ("auto", "yes", "no")
 DEFAULT_EV_CHARGERS_IN_GRID_METER: Final = "auto"
 DEFAULT_EV_PHASE_LIMIT_A: Final = 0
@@ -81,6 +84,10 @@ PROFILE_MEASUREMENT: Final = "device_profile"
 # Fields of the profile snapshot the EV panel uses.
 PROFILE_GRID_MAX_POWER_FIELD: Final = "grid_max_power_kw"
 PROFILE_EV_IN_GRID_METER_FIELD: Final = "cfg.flex_advice.ev.in_grid_meter"
+PROFILE_EV_DAILY_KWH_FIELD: Final = "cfg.flex_advice.ev.daily_kwh"
+PROFILE_EV_MIN_POWER_FIELD: Final = "cfg.flex_advice.ev.min_power_kw"
+# What hems_agent's plan works with for the EV (agents bucket, measurement cs).
+HEMS_EV_CHARGE_KWH_FIELD: Final = "cs/flex/ev/charge_kwh"
 
 # One-shot: overwrite the shipped dashboards, the Energy dashboard and the
 # shipped automations, discarding local edits to them.
@@ -187,6 +194,8 @@ EV_UPDATE_INTERVAL: Final = timedelta(seconds=30)
 EV_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
 # The grid connection power in the profile changes rarely.
 PROFILE_UPDATE_INTERVAL: Final = timedelta(minutes=30)
+# How often the chargers' charging starts and energies are read again.
+EV_SESSION_UPDATE_INTERVAL: Final = timedelta(minutes=5)
 
 
 def normalize_language(value: str | None, fallback: str = DEFAULT_LANGUAGE) -> str:

@@ -1,7 +1,7 @@
 """EV chargers: query, parsing, helpers, coordinator and entities."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,7 +27,10 @@ from custom_components.solar_cube.const import (
 )
 from custom_components.solar_cube.coordinator import (
     SolarCubeEvCoordinator,
+    charge_energy_kwh,
     chargers_in_grid_meter,
+    charging_threshold_w,
+    estimated_end,
     phase_limit_amps,
 )
 from custom_components.solar_cube.ev import (
@@ -138,6 +141,26 @@ class TestApi:
             "controllers": {"1": {"ChargePowerTarget": 10350}},
         }
 
+    async def test_charging_sessions(self, api: SolarCubeApi) -> None:
+        since = datetime(2026, 12, 11, 17, 15, tzinfo=UTC)
+        starts = make_tables([("evcs1/ActivePower", 120, since)])
+        energy = make_tables([("evcs1/ActivePower", 45000.0, None)])
+        with patch.object(api, "_async_query", AsyncMock(side_effect=[starts, energy])) as query:
+            sessions = await api.async_get_charging_sessions("db", ["evcs1"], 2500.0)
+        assert sessions == {"evcs1": {"since": since, "charged_kwh": 45.0}}
+        first, second = (call.args[0] for call in query.call_args_list)
+        assert "float(v: r._value) < 2500.0" in first
+        assert "last()" in first
+        assert 'time(v: "2026-12-11T17:15:00+00:00")' in second
+        assert "integral(unit: 1h)" in second
+
+    async def test_a_charger_charging_all_day_counts_from_the_lookback(self, api: SolarCubeApi) -> None:
+        energy = make_tables([("evcs1/ActivePower", 90000.0, None)])
+        with patch.object(api, "_async_query", AsyncMock(side_effect=[[], energy])) as query:
+            sessions = await api.async_get_charging_sessions("db", ["evcs1"], 2500.0)
+        assert sessions == {"evcs1": {"since": None, "charged_kwh": 90.0}}
+        assert "range(start: -24h)" in query.call_args_list[1].args[0]
+
     async def test_a_site_without_chargers_gets_empty_dicts(self, api: SolarCubeApi) -> None:
         with patch.object(api, "_async_query", AsyncMock(return_value=[])):
             assert await api.async_get_ev_chargers(bucket="db") == {
@@ -225,6 +248,26 @@ class TestHelpers:
     def test_chargers_in_grid_meter(self, configured, profile_value, expected) -> None:
         assert chargers_in_grid_meter(configured, profile_value) is expected
 
+    @pytest.mark.parametrize(("min_kw", "expected"), [(5.0, 2500.0), (None, 1000.0), (0, 1000.0), ("x", 1000.0)])
+    def test_charging_threshold(self, min_kw, expected) -> None:
+        assert charging_threshold_w(min_kw) == expected
+
+    @pytest.mark.parametrize(
+        ("configured", "hems", "profile", "expected"),
+        [(40, 42.6, 35.0, 40.0), (0, 42.6, 35.0, 42.6), (0, None, 35.0, 35.0), (0, None, None, None)],
+    )
+    def test_charge_energy(self, configured, hems, profile, expected) -> None:
+        assert charge_energy_kwh(configured, hems, profile) == expected
+
+    def test_estimated_end(self) -> None:
+        now = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
+        # 35 kWh a charge, 25 kWh taken, 5 kW: two hours left
+        assert estimated_end(now, 5000, 25.0, 35.0) == now + timedelta(hours=2)
+        # more than a charge taken: now
+        assert estimated_end(now, 5000, 40.0, 35.0) == now
+        assert estimated_end(now, 0, 25.0, 35.0) is None
+        assert estimated_end(now, 5000, 25.0, None) is None
+
 
 class TestCoordinator:
     @pytest.fixture
@@ -234,7 +277,39 @@ class TestCoordinator:
             return_value={"chargers": dict(CHARGERS), "controllers": dict(CONTROLLERS)}
         )
         api.async_query_last_batch = AsyncMock(return_value={"grid_max_power_kw": 16.0})
+        api.async_get_charging_sessions = AsyncMock(return_value={})
         return SolarCubeEvCoordinator(hass, api, dict(ENTRY_DATA))
+
+    async def test_a_charging_charger_gets_its_session(self, coordinator) -> None:
+        since = datetime(2026, 12, 11, 17, 15, tzinfo=UTC)
+        coordinator.api.async_query_last_batch = AsyncMock(
+            return_value={
+                "grid_max_power_kw": 16.0,
+                "cfg.flex_advice.ev.daily_kwh": 35.0,
+                "cfg.flex_advice.ev.min_power_kw": 5.0,
+            }
+        )
+        coordinator.api.async_get_charging_sessions = AsyncMock(
+            return_value={"evcs1": {"since": since, "charged_kwh": 10.0}}
+        )
+        data = await coordinator._async_fetch()
+        kwargs = coordinator.api.async_get_charging_sessions.call_args.kwargs
+        # evcs1 charges, evcs0 is idle; half of the 5 kW minimum
+        assert (kwargs["chargers"], kwargs["threshold_w"]) == (["evcs1"], 2500.0)
+        assert data["charge_energy_kwh"] == 35.0
+        session = data["sessions"]["evcs1"]
+        assert session["since"] == since
+        assert session["charged_kwh"] == pytest.approx(10.0, abs=0.01)
+        assert session["estimated_end"] is not None
+        assert set(data["sessions"]) == {"evcs1"}
+
+    async def test_sessions_are_read_every_few_minutes(self, coordinator) -> None:
+        coordinator.api.async_get_charging_sessions = AsyncMock(
+            return_value={"evcs1": {"since": None, "charged_kwh": 1.0}}
+        )
+        await coordinator._async_fetch()
+        await coordinator._async_fetch()
+        assert coordinator.api.async_get_charging_sessions.await_count == 1
 
     async def test_data_and_phase_limit(self, coordinator) -> None:
         data = await coordinator._async_fetch()
@@ -242,7 +317,7 @@ class TestCoordinator:
         assert data["phase_limit_a"] == 23.2
         assert coordinator.update_interval == EV_UPDATE_INTERVAL
         assert data["chargers_in_grid_meter"] is True
-        kwargs = coordinator.api.async_query_last_batch.call_args.kwargs
+        kwargs = coordinator.api.async_query_last_batch.call_args_list[0].kwargs
         assert (kwargs["bucket"], kwargs["measurement"]) == ("profile", "device_profile")
         assert "cfg.flex_advice.ev.in_grid_meter" in kwargs["fields"]
 
@@ -255,7 +330,12 @@ class TestCoordinator:
     async def test_the_profile_is_read_rarely(self, coordinator) -> None:
         await coordinator._async_fetch()
         await coordinator._async_fetch()
-        assert coordinator.api.async_query_last_batch.await_count == 1
+        profile_reads = [
+            call
+            for call in coordinator.api.async_query_last_batch.call_args_list
+            if call.kwargs["bucket"] == "profile"
+        ]
+        assert len(profile_reads) == 1
 
     async def test_a_missing_profile_bucket_is_tolerated(self, coordinator) -> None:
         coordinator.api.async_query_last_batch = AsyncMock(
@@ -286,6 +366,7 @@ class TestEntities:
             api.async_get_optimal_actions = AsyncMock(return_value=[])
             api.async_get_load_advice = AsyncMock(return_value={})
             api.async_get_ev_chargers = chargers_mock
+            api.async_get_charging_sessions = AsyncMock(return_value={})
             api.close = MagicMock()
             entry = MockConfigEntry(
                 domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=ENTRY_DATA
