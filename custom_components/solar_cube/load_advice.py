@@ -51,6 +51,7 @@ REASONS: tuple[tuple[int, str], ...] = (
     (512, "planned"),
     (1024, "battery_grid_charge"),
     (2048, "min_off_time"),
+    (4096, "fast_charging"),
 )
 
 # Load (api.ADVICE_LOADS) -> (display name, icon). The display name also forms

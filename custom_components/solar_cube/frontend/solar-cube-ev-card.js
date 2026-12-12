@@ -66,6 +66,7 @@ const TEXTS = {
       planned: "planned by the optimiser",
       battery_grid_charge: "the battery charges from the grid",
       min_off_time: "minimum off time",
+      fast_charging: "fast charging style",
     },
   },
   pl: {
@@ -122,6 +123,7 @@ const TEXTS = {
       planned: "zaplanowane w optymalizacji",
       battery_grid_charge: "bateria ładuje się z sieci",
       min_off_time: "minimalna przerwa",
+      fast_charging: "styl ładowania agresywny",
     },
   },
 };
