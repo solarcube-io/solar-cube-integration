@@ -41,10 +41,12 @@ token as `influxdb_token`:
   followed: on a device whose boot script predates the read-only token it still
   holds an all-access one.
 
-Elsewhere, create a read-only token for Home Assistant yourself, for example:
+Elsewhere, create a read-only token for Home Assistant yourself, limited to the
+buckets it reads (ids from `influx bucket list --org solarcube`), for example:
 
 ```bash
-influx auth create --org solarcube --read-buckets --description home-assistant
+influx auth create --org solarcube --description home-assistant \
+  --read-bucket <data bucket id> --read-bucket <agents bucket id> --read-bucket <profile bucket id>
 ```
 
 ## Installation (HACS)
