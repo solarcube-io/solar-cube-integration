@@ -143,6 +143,12 @@ const ANIMATION_PERIOD_MS = 1600;
 const BITS = "100110101110010100111010001101";
 const BITS_WIDTH = 108;
 const BITS_PERIOD_MS = 12800;
+// The Solar Cube logo, measured from the brand artwork in units of the mark's
+// height (554): a block with rounded left corners and the left half of a
+// circle cut out of it, the right half of the circle beside it, then the name.
+const LOGO_MARK =
+  "M 300 0 H 55 A 55 55 0 0 0 0 55 V 499 A 55 55 0 0 0 55 554 H 300 Z M 300 55 A 222 222 0 0 0 300 499 Z " +
+  "M 300 55 A 222 222 0 0 1 300 499 Z";
 // The plan bar of the EMS card: 24 h from now (the sensor's "upcoming" reaches
 // that far), marked at these hours.
 const PLAN_HORIZON_H = 24;
@@ -301,6 +307,10 @@ function solarCubeScene(level) {
     </defs>
     ${prism(68, 24, 64, 30, "", 1.4)}
     <polygon class="logo" points="${logo}"/>
+    <g class="brand">
+      <path d="${LOGO_MARK}" transform="translate(75.3 28.5) scale(0.01444)"/>
+      <text x="85.6" y="34.7" textLength="39.1" lengthAdjust="spacingAndGlyphs">SOLAR CUBE</text>
+    </g>
     <g mask="url(#sc-bits-window)"><g class="bits${level === null ? "" : " run"}">${bits}</g></g>
     <path class="beam" d="${[22, 64, 150, 192].map(beam).join(" ")}"/>
     ${moving}
@@ -987,6 +997,8 @@ const STYLE = `
   .device-scene .logo { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
   .device-scene .beam { fill: none; stroke: var(--sc-soft); stroke-width: 0.7; stroke-dasharray: 1.5 2.5; }
   .device-scene .flow.beam { stroke: var(--sc-line); stroke-width: 1.4; stroke-dasharray: 2 6; }
+  .device-scene .brand path { fill: var(--sc-line); fill-rule: evenodd; }
+  .device-scene .brand text { fill: var(--sc-line); font: 700 6.2px Arial, Helvetica, sans-serif; }
   .device-scene .bits { fill: var(--sc-line); opacity: 0.85; font: 500 6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .device-scene .bits.run { animation: sc-bits ${BITS_PERIOD_MS}ms linear infinite; animation-delay: var(--sc-bits-phase, 0s); }
   .device-scene.lx .bits { opacity: 0.4; }
