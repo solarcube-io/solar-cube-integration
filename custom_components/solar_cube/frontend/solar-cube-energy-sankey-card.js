@@ -66,13 +66,38 @@ const TEXTS = {
   },
 };
 
-/* One colour per device, validated as a categorical palette (dataviz
- * validate_palette.js): the three sources pass all pairs, the right column
- * (battery, EV, home, grid) its adjacent pairs, in both themes. */
+/* The colours of the Solar Cube energy flow design (2026-12-12): the battery and
+ * the grid have one colour as a source and another as a sink; the EV chargers green.
+ * Each node is labelled, so a colour is never the only way to tell two apart. */
 const PALETTE = {
-  light: { pv: "#f2a600", battery: "#00b894", grid: "#257de0", home: "#ec4647", ev: "#6a4ce2" },
-  dark: { pv: "#d28e05", battery: "#00a888", grid: "#338ced", home: "#eb6263", ev: "#9887ef" },
+  pv: "#ffa920",
+  batteryOut: "#0aad9c",
+  gridIn: "#5f8fc0",
+  batteryIn: "#f4a5a5",
+  home: "#c03a2e",
+  ev: "#5cc461",
+  gridOut: "#9b82d5",
 };
+
+/* The colour of a node: a source (left) or a sink (right). */
+function nodeColor(side, id) {
+  if (id === "battery") return side === "left" ? PALETTE.batteryOut : PALETTE.batteryIn;
+  if (id === "grid") return side === "left" ? PALETTE.gridIn : PALETTE.gridOut;
+  return PALETTE[id];
+}
+
+/* Dark or white text, whichever reads better on `hex` (WCAG contrast). */
+function textOn(hex) {
+  const channel = (value) => {
+    const c = value / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const [r, g, b] = [1, 3, 5].map((i) => channel(parseInt(hex.slice(i, i + 2), 16)));
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const dark = (luminance + 0.05) / (0.0137 + 0.05);
+  const white = 1.05 / (luminance + 0.05);
+  return white > dark ? "#ffffff" : "#1a1a1a";
+}
 
 /* solar_cube_key of the statistics the card reads. */
 const KEYS = {
@@ -260,7 +285,7 @@ const STYLE = `
   svg { display: block; width: 100%; overflow: visible; }
   .link { cursor: default; transition: fill-opacity 120ms; }
   .node, .label { cursor: pointer; }
-  .label-name { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; fill: var(--secondary-text-color); }
+  .label-name { font-size: 13px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
   .label-value { font-size: 20px; font-weight: 600; fill: var(--primary-text-color); }
   .label-unit { font-size: 13px; font-weight: 400; fill: var(--primary-text-color); }
   .label-share { font-size: 12px; fill: var(--secondary-text-color); }
@@ -342,9 +367,6 @@ class SolarCubeEnergySankeyCard extends CardBase {
     return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   }
 
-  get _colors() {
-    return this._dark ? PALETTE.dark : PALETTE.light;
-  }
 
   /* solar_cube_key -> entity id. */
   _entities() {
@@ -520,8 +542,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (!(layout.leftTotal > 0) && !(layout.rightTotal > 0)) {
       return `<div class="message">${escapeHtml(this._t.empty)}</div>`;
     }
-    const colors = this._colors;
-    const opacity = this._dark ? 0.42 : 0.32;
+    const opacity = this._dark ? 0.6 : 0.55;
     this._links = layout.links;
     this._nodes = [...layout.left, ...layout.right];
     const links = layout.links.map((link, index) => {
@@ -531,54 +552,65 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const a = link.from;
       const b = link.to;
       const d = `M${x0},${a.y} C${xm},${a.y} ${xm},${b.y} ${x1},${b.y} L${x1},${b.y + b.height} C${xm},${b.y + b.height} ${xm},${a.y + a.height} ${x0},${a.y + a.height} Z`;
-      return `<path class="link" data-link="${index}" d="${d}" fill="${colors[link.source]}" fill-opacity="${opacity}" data-opacity="${opacity}"/>`;
+      return `<path class="link" data-link="${index}" d="${d}" fill="url(#sc-flow-${index})" fill-opacity="${opacity}" data-opacity="${opacity}"/>`;
     }).join("");
+    const gradients = layout.links.map((link, index) => `<linearGradient id="sc-flow-${index}" gradientUnits="userSpaceOnUse" x1="${box.x0 + box.bar}" y1="0" x2="${box.x1}" y2="0">
+        <stop offset="0" stop-color="${nodeColor("left", link.source)}"/><stop offset="1" stop-color="${nodeColor("right", link.sink)}"/></linearGradient>`).join("");
     const nodes = this._nodes.map((node, index) => {
       if (!(node.height > 0)) return "";
       const x = node.side === "left" ? box.x0 : box.x1;
       const entity = this._nodeEntity(node);
-      return `<rect class="node" data-node="${index}"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} x="${x}" y="${node.y}" width="${box.bar}" height="${node.height}" rx="3" fill="${colors[node.id]}"/>`;
+      return `<rect class="node" data-node="${index}"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} x="${x}" y="${node.y}" width="${box.bar}" height="${node.height}" rx="4" fill="${nodeColor(node.side, node.id)}"/>`;
     }).join("");
     const labels = this._labels(layout.left, "left", width, box) + this._labels(layout.right, "right", width, box);
     const t = this._t;
     const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._format(node.value)} kWh`).join(", ");
     return `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${escapeHtml(t.summary(describe(layout.left), describe(layout.right)))}">
-      <g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
+      <defs>${gradients}</defs><g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
   }
 
   _labels(nodes, side, width, box) {
-    const lineHeight = 62;
+    const lineHeight = 70;
+    const pillHeight = 22;
     const wanted = nodes.map((node) => node.y + node.height / 2);
     const placed = spreadLabels(wanted, lineHeight, box.top, box.bottom);
-    const colors = this._colors;
     return nodes.map((node, index) => {
       const center = placed[index];
       const x = side === "left" ? 0 : width;
       const anchor = side === "left" ? "start" : "end";
-      const swatchX = side === "left" ? 0 : width - 10;
-      const nameX = side === "left" ? 16 : width - 16;
+      const name = this._name(node.id).toUpperCase();
+      const pillWidth = Math.ceil(this._textWidth(name, "600 13px") + 0.03 * 13 * name.length) + 18;
+      const pillX = side === "left" ? 0 : width - pillWidth;
+      const color = nodeColor(side, node.id);
       const entity = this._nodeEntity(node);
       const top = center - lineHeight / 2;
       return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} data-node-label="${side}:${node.id}">
         <title>${escapeHtml(this._t.history)}</title>
-        <rect x="${swatchX}" y="${top + 5}" width="10" height="10" rx="3" fill="${colors[node.id]}"/>
-        <text class="label-name" x="${nameX}" y="${top + 14}" text-anchor="${anchor}">${escapeHtml(this._name(node.id))}</text>
-        <text x="${x}" y="${top + 38}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> kWh</tspan></text>
-        <text class="label-share" x="${x}" y="${top + 56}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
+        <rect x="${pillX}" y="${top}" width="${pillWidth}" height="${pillHeight}" rx="${pillHeight / 2}" fill="${color}"/>
+        <text class="label-name" x="${pillX + pillWidth / 2}" y="${top + 15.5}" text-anchor="middle" fill="${textOn(color)}">${escapeHtml(name)}</text>
+        <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> kWh</tspan></text>
+        <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
       </g>`;
     }).join("");
+  }
+
+  /* The width of `text` in the card's font [px]. */
+  _textWidth(text, font) {
+    if (!this._canvas) this._canvas = document.createElement("canvas").getContext("2d");
+    const family = getComputedStyle(this).fontFamily || "Roboto, sans-serif";
+    this._canvas.font = `${font} ${family}`;
+    return this._canvas.measureText(text).width;
   }
 
   _table(state) {
     const t = this._t;
     const layout = layoutSankey(state.flows, state.withEv, { top: 0, bottom: 100, gap: 0, minHeight: 0 });
-    const colors = this._colors;
-    const swatch = (id) => `<span class="swatch" style="background:${colors[id]}"></span>`;
+    const swatch = (side, id) => `<span class="swatch" style="background:${nodeColor(side, id)}"></span>`;
     const rows = layout.links.map((link) => {
       const source = layout.left.find((node) => node.id === link.source);
       const share = source && source.value > 0 ? link.value / source.value : 0;
-      return `<tr><td>${swatch(link.source)}${escapeHtml(this._name(link.source))}</td>
-        <td>${swatch(link.sink)}${escapeHtml(this._name(link.sink))}</td>
+      return `<tr><td>${swatch("left", link.source)}${escapeHtml(this._name(link.source))}</td>
+        <td>${swatch("right", link.sink)}${escapeHtml(this._name(link.sink))}</td>
         <td class="num">${escapeHtml(this._format(link.value))} kWh</td>
         <td class="num">${escapeHtml(this._percent(share))}</td></tr>`;
     }).join("");
@@ -662,5 +694,5 @@ if (typeof customElements !== "undefined" && !customElements.get("solar-cube-ene
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { splitBucket, sumBuckets, bucketsFromStatistics, layoutSankey, spreadLabels, KEYS, PALETTE };
+  module.exports = { splitBucket, sumBuckets, bucketsFromStatistics, layoutSankey, spreadLabels, nodeColor, textOn, KEYS, PALETTE };
 }

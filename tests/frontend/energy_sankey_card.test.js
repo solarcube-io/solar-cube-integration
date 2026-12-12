@@ -67,4 +67,15 @@ assert.ok(!m.layoutSankey(m.sumBuckets(buckets, true), false, box).right.some((n
 const placed = m.spreadLabels([10, 12, 14, 290], 60, 0, 300);
 for (let i = 1; i < placed.length; i += 1) assert.ok(placed[i] - placed[i - 1] >= 60 - 1e-9, "apart");
 assert.ok(placed[0] >= 30 && placed[placed.length - 1] <= 270, "inside");
+// Colours of the design: battery and grid differ as source and sink, EV green
+assert.strictEqual(m.nodeColor("left", "battery"), "#0aad9c");
+assert.strictEqual(m.nodeColor("right", "battery"), "#f4a5a5");
+assert.strictEqual(m.nodeColor("left", "grid"), "#5f8fc0");
+assert.strictEqual(m.nodeColor("right", "grid"), "#9b82d5");
+assert.strictEqual(m.nodeColor("right", "ev"), "#5cc461");
+// The label text reads on its pill: white only on the dark red of the house
+assert.strictEqual(m.textOn(m.PALETTE.home), "#ffffff");
+for (const key of ["pv", "batteryOut", "gridIn", "batteryIn", "ev", "gridOut"]) {
+  assert.strictEqual(m.textOn(m.PALETTE[key]), "#1a1a1a", key);
+}
 console.log("all flow/layout checks passed");
