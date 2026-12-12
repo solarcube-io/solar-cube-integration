@@ -186,25 +186,30 @@ function flow(d, cls, reverse = false) {
   return `<path class="flow ${cls}${reverse ? " reverse" : ""}" d="${d}"/>`;
 }
 
-/* An electric car seen from the side, nose to the left, with its far side
- * offset by the depth so it matches the boxes. */
+/* An electric SUV seen from the side, nose to the left: a tall body with a
+ * high waistline, a short hood, an upright tail, roof rails and large wheels
+ * under thick arch trims. Its far side is offset by the depth so it matches the
+ * boxes. The charge port is on the front wing, where the cable ends (113, 104). */
 function carSvg() {
   const body =
-    "M 97 120 L 95 110 Q 96 103 105 101 L 132 96 Q 146 82 160 81 L 186 81 Q 203 83 214 95 L 222 100 Q 225 108 223 116 L 221 120 " +
-    "L 206 120 A 12 12 0 0 0 182 120 L 136 120 A 12 12 0 0 0 112 120 Z";
-  const edges = [[95, 110], [160, 81], [186, 81], [223, 116]]
+    "M 98 117 L 96.5 104 Q 97 98 104 96.5 L 133 92.5 Q 142 81.5 151 76.5 L 203 75.5 Q 211 75.5 214 81 " +
+    "L 219.5 97 Q 221.5 106 220.5 117 L 209.5 117 A 13.5 13.5 0 0 0 182.5 117 L 140.5 117 A 13.5 13.5 0 0 0 113.5 117 Z";
+  const edges = [[96.5, 104], [151, 76.5], [203, 75.5], [220.5, 117]]
     .map(([x, y]) => `<line x1="${x}" y1="${y}" x2="${x + DEPTH[0]}" y2="${y + DEPTH[1]}"/>`)
     .join("");
+  const wheel = (x) =>
+    `<circle class="wheel" cx="${x}" cy="119.5" r="11"/><circle class="hub" cx="${x}" cy="119.5" r="4.2"/>`;
   return `<g class="car">
     <path class="far" d="${body}" transform="translate(${DEPTH[0]} ${DEPTH[1]})"/>
     <g class="edge">${edges}</g>
     <path class="shell" d="${body}"/>
-    <path class="glass" d="M 136 95 Q 147 85 158 84 L 184 84 Q 198 86 207 94 Z"/>
-    <line class="edge" x1="170" y1="84" x2="170" y2="95"/>
-    <line class="edge" x1="170" y1="97" x2="170" y2="116"/>
-    <line class="lamp" x1="97" y1="105" x2="105" y2="103"/>
-    <circle class="wheel" cx="124" cy="120" r="9"/><circle class="hub" cx="124" cy="120" r="3.5"/>
-    <circle class="wheel" cx="194" cy="120" r="9"/><circle class="hub" cx="194" cy="120" r="3.5"/>
+    <path class="glass" d="M 136 92 Q 144 83 152 79 L 202 78.5 Q 207.5 79 210 84 L 212.5 92 Z"/>
+    <path class="edge" d="M 175 78.8 L 175 114 M 198 78.6 L 201.5 92 M 99 103 L 218.5 102"/>
+    <path class="edge" d="M 157 73.5 L 201 73 M 159 73.5 L 159 76.4 M 199 73 L 199 75.6"/>
+    <path class="arch" d="M 111.5 117 A 15.5 15.5 0 0 1 142.5 117 M 180.5 117 A 15.5 15.5 0 0 1 211.5 117"/>
+    <line class="lamp" x1="97.5" y1="100.5" x2="105" y2="98.5"/>
+    <line class="lamp" x1="217.5" y1="88" x2="219.8" y2="96"/>
+    ${wheel(127)}${wheel(196)}
   </g>`;
 }
 
@@ -952,6 +957,7 @@ const STYLE = `
   .scene .bay { fill: var(--sc-face); stroke: var(--sc-line); stroke-opacity: 0.55; stroke-width: 1.1; stroke-dasharray: 5 4; }
   .scene .car .shell { fill: var(--sc-face-2); stroke: var(--sc-line); stroke-width: 1.2; stroke-linejoin: round; }
   .scene .car .glass { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
+  .scene .car .arch { fill: none; stroke: var(--sc-line); stroke-width: 2.4; stroke-linecap: round; }
   .scene .car .lamp { stroke: var(--sc-line); stroke-width: 2; stroke-linecap: round; }
   .scene .car .wheel { fill: var(--sc-tile, transparent); stroke: var(--sc-line); stroke-width: 1.2; }
   .scene .car .hub { fill: none; stroke: var(--sc-soft); stroke-width: 1; }
