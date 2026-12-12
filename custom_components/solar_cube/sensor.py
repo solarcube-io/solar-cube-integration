@@ -576,6 +576,7 @@ class SolarCubeKwhTotalSensor(SolarCubeEntity):
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _unrecorded_attributes = frozenset({ATTR_KEY})
 
     def __init__(
         self,
@@ -589,6 +590,8 @@ class SolarCubeKwhTotalSensor(SolarCubeEntity):
         super().__init__(coordinator, entry, key)
         self._attr_name = name
         self._source_key = source_key
+        # The energy flow card finds the totals by it, whatever their entity ids
+        self._attr_extra_state_attributes = {ATTR_KEY: key}
 
     @property
     def native_value(self) -> float | None:

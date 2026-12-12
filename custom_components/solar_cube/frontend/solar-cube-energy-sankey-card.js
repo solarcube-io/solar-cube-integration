@@ -375,8 +375,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const key = state.attributes?.solar_cube_key;
       if (key && !(key in found)) found[key] = entityId;
     }
+    // Without the attribute (integration versions before 0.5.0): the entity ids the
+    // integration gives them, sensor.<key>
     const ids = {};
-    for (const [field, key] of Object.entries(KEYS)) ids[field] = found[key];
+    for (const [field, key] of Object.entries(KEYS)) {
+      ids[field] = found[key] || (this._hass.states[`sensor.${key}`] ? `sensor.${key}` : undefined);
+    }
     return ids;
   }
 
