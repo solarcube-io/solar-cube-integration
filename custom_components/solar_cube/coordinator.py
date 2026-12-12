@@ -111,14 +111,16 @@ class SolarCubeDataCoordinator(_SolarCubeCoordinator):
     ) -> None:
         self.sensor_definitions = sensor_definitions
         super().__init__(hass, api, entry_data, "data", UPDATE_INTERVAL)
-        # Every lifetime counter (state_class total_increasing) is published
-        # without its falls; the kWh totals and the period meters read the same
-        # values. Without an entry id the state is not saved.
+        # Every lifetime counter (state_class total_increasing, or marked
+        # lifetime_counter) is published without its falls; the kWh totals and
+        # the period meters read the same values. Without an entry id the state
+        # is not saved.
         self.counter_guard = CounterGuard(
             (
                 definition["key"]
                 for definition in sensor_definitions
                 if definition.get("state_class") == "total_increasing"
+                or definition.get("lifetime_counter")
             ),
             on_change=self._schedule_counter_guard_save,
         )

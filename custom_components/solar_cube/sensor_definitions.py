@@ -230,7 +230,10 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "field": "cs/prices/total_savings",
         "unit": "currency",
         "device_class": "monetary",
-        "state_class": "total_increasing",
+        # Home Assistant allows only "total" for a monetary sensor; the
+        # counter guard still holds its falls.
+        "state_class": "total",
+        "lifetime_counter": True,
         "source": "agents",
         "range_start": "-1h",
     },

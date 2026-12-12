@@ -15,6 +15,7 @@ from custom_components.solar_cube.coordinator import (
 )
 from custom_components.solar_cube.counter_guard import CounterGuard
 from custom_components.solar_cube.sensor import SolarCubePeriodMeterSensor
+from custom_components.solar_cube.sensor_definitions import SENSOR_DEFINITIONS
 
 from homeassistant.const import UnitOfEnergy
 
@@ -145,6 +146,14 @@ class TestCoordinatorGuard:
         result = await coordinator._async_fetch()
         assert result["pv_active_energy"] == 1108661920.0
         assert result["ess_soc"] == 92
+
+    async def test_the_savings_total_is_guarded_with_the_total_state_class(self, hass) -> None:
+        """Home Assistant 2026.12 rejects total_increasing for a monetary sensor."""
+        savings = next(d for d in SENSOR_DEFINITIONS if d["key"] == "optimised_energy_total_savings")
+        assert savings["device_class"] == "monetary"
+        assert savings["state_class"] == "total"
+        coordinator = SolarCubeDataCoordinator(hass, MagicMock(), ENTRY_DATA, SENSOR_DEFINITIONS)
+        assert "optimised_energy_total_savings" in coordinator.counter_guard.keys
 
     async def test_a_dip_in_progress_at_startup_is_held(self, hass, hass_storage) -> None:
         key = counter_guard_storage_key("entry1")
