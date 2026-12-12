@@ -266,33 +266,20 @@ function pylonScene(phases) {
   </svg>`;
 }
 
-/* The Solar Cube: a cube whose screen shows the advice levels of the next hours
- * as bars and whose light bar turns green while charging is recommended now;
- * signal arcs above it for the plan it receives. */
-function cubeScene(level, levelsAhead) {
-  const bars = levelsAhead
-    .map((value, index) => {
-      if (value === null) return "";
-      const height = r1(((value + 1) / 4) * 17);
-      return `<rect class="plan-bar l${value}" x="${r1(45.5 + index * 4.5)}" y="${r1(97 - height)}" width="3.2" height="${height}" rx="0.8"/>`;
-    })
-    .join("");
-  const [cx, cy] = [78, 56];
-  const arc = (radius) => {
-    const point = (deg) => [cx + radius * Math.cos((deg * Math.PI) / 180), cy - radius * Math.sin((deg * Math.PI) / 180)];
-    const [x0, y0] = point(140);
-    const [x1, y1] = point(40);
-    return `<path d="M ${r1(x0)} ${r1(y0)} A ${radius} ${radius} 0 0 1 ${r1(x1)} ${r1(y1)}"/>`;
-  };
-  const recommended = level !== null && level >= RECOMMENDED_LEVEL;
-  return `<svg class="illu cube-scene${recommended ? " go" : ""}" viewBox="10 14 128 118" aria-hidden="true">
-    ${prism(38, 72, 50, 50, "", 3)}
-    <rect class="screen" x="43" y="77" width="40" height="23" rx="2"/>
-    <line class="axis" x1="45" y1="97.5" x2="81" y2="97.5"/>
-    ${bars}
-    <rect class="led${recommended ? " pulse" : ""}" x="43" y="105" width="40" height="2.6" rx="1.3"/>
-    <line class="edge" x1="48" y1="112" x2="78" y2="112"/><line class="edge" x1="48" y1="116" x2="78" y2="116"/>
-    <g class="signal">${[5, 9.5, 14].map(arc).join("")}</g>
+/* The Solar Cube device, low and wide like the real one, with its logo on top
+ * and a light strip along its base that shows the advice level now. Light
+ * beams rise from the logo to the hologram panel above it, moving while there
+ * is advice to show. */
+function solarCubeScene(level) {
+  const logo = pts([[98.5, 21.3], [110.5, 21.3], [115.5, 18.3], [103.5, 18.3]]);
+  const beam = (x) => `M 107 19.8 L ${x} 0`;
+  const moving = level === null ? "" : [64, 150].map((x) => flow(beam(x), "beam")).join("");
+  return `<svg class="illu device-scene l${level ?? "x"}" viewBox="0 0 200 58" aria-hidden="true">
+    ${prism(68, 24, 64, 30, "", 1.4)}
+    <polygon class="logo" points="${logo}"/>
+    <path class="beam" d="${[22, 64, 150, 192].map(beam).join(" ")}"/>
+    ${moving}
+    <rect class="led${level !== null && level >= RECOMMENDED_LEVEL ? " pulse" : ""}" x="73" y="48" width="54" height="2.4" rx="1.2"/>
   </svg>`;
 }
 
@@ -615,37 +602,29 @@ class SolarCubeEvCard extends HTMLElement {
     };
   }
 
-  /* Level of the advice at the start of each of the next `hours` hours (null where unknown). */
-  _levelsAhead(upcoming, hours) {
-    const now = Date.now();
-    return Array.from({ length: hours }, (_, index) => this._levelAt(upcoming, now + index * HOUR_MS));
-  }
-
-  /* The planned level at a time (null where the plan has none). */
-  _levelAt(upcoming, time) {
-    const run = upcoming.find((r) => Date.parse(r.start) <= time && time < Date.parse(r.end));
-    return run && Number.isInteger(run.level) && run.level >= 0 && run.level <= 3 ? run.level : null;
-  }
-
-  /* hems_agent's EV charging advice: the level now with its reasons and the next
-   * recommended charging window beside the Solar Cube, and below what the plan
-   * advises now and in 3, 6 and 12 hours. */
+  /* hems_agent's EV charging advice on a hologram panel above the Solar Cube:
+   * the level now with its reasons and the next full-power window; below, the
+   * plan for the next 24 hours. */
   _emsCard(keys) {
     const t = this._t;
     const advice = this._state(keys.ev_charge_advice);
     const known = advice && !["unknown", "unavailable"].includes(advice.state);
     const attrs = known ? advice.attributes || {} : {};
     const level = Number.isInteger(attrs.level) ? attrs.level : null;
-    const upcoming = attrs.upcoming || [];
-    const art = cubeScene(level, this._levelsAhead(upcoming, 8));
+    const holo = (content) => `
+      <div class="holo">
+        <div class="holo-panel">
+          <span class="holo-face top"></span><span class="holo-face side"></span>
+          <div class="holo-head">${escapeHtml(t.evAdvice)}</div>
+          ${content}
+        </div>
+        ${solarCubeScene(known ? level : null)}
+      </div>`;
     if (!known) {
       return `
         <section class="column site">
           <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
-          <div class="site-body">
-            <div class="site-art">${art}</div>
-            <div class="site-data"><div class="label">${escapeHtml(t.noAdvice)}</div></div>
-          </div>
+          ${holo(`<div class="label">${escapeHtml(t.noAdvice)}</div>`)}
         </section>`;
     }
     const reasonList = (attrs.reasons || []).map((key) => t.reasons[key] || key).join(", ");
@@ -657,21 +636,14 @@ class SolarCubeEvCard extends HTMLElement {
       : chargeWindow.running
         ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
         : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
-
-    const plan = this._planBar(upcoming);
     return `
       <section class="column site">
         <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
-        <div class="site-body">
-          <div class="site-art">${art}</div>
-          <div class="site-data">
-            <div class="label">${escapeHtml(t.evAdvice)}</div>
-            <div class="advice-level l${level ?? "x"}"><i></i><span>${this._historyLink(keys.ev_charge_advice, this._format(advice))}</span></div>
-            ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
-            <div class="ems-window">${windowText}</div>
-          </div>
-        </div>
-        ${plan}
+        ${holo(`
+          <div class="advice-level l${level ?? "x"}"><i></i><span>${this._historyLink(keys.ev_charge_advice, this._format(advice))}</span></div>
+          ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
+          <div class="ems-window">${windowText}</div>`)}
+        ${this._planBar(attrs.upcoming || [])}
       </section>`;
   }
 
@@ -964,17 +936,32 @@ const STYLE = `
   .illu .wire { fill: none; stroke: var(--sc-soft); stroke-width: 1; }
   .illu .disc-ins { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.6; }
 
-  .cube-scene .screen { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
-  .cube-scene .axis { stroke: var(--sc-soft); stroke-width: 0.6; }
-  .cube-scene .plan-bar { fill: var(--sc-ok); }
-  .cube-scene .plan-bar.l0 { fill: none; stroke: var(--sc-soft); stroke-width: 0.6; }
-  .cube-scene .plan-bar.l1 { opacity: 0.35; }
-  .cube-scene .plan-bar.l2 { opacity: 0.7; }
-  .cube-scene .led { fill: var(--sc-soft); }
-  .cube-scene.go .led { fill: var(--sc-ok); }
-  .cube-scene .signal path { fill: none; stroke: var(--sc-line); stroke-width: 1.2; stroke-linecap: round; }
-  .cube-scene .signal path:nth-child(2) { opacity: 0.7; }
-  .cube-scene .signal path:nth-child(3) { opacity: 0.4; }
+  /* The EMS hologram: a panel in the same projection as the scenes (its top and
+   * side faces drawn by two strips with the depth's offset), the Solar Cube below. */
+  .holo { --holo-dx: 10px; --holo-dy: 6px; flex: 1; display: flex; flex-direction: column; align-items: center;
+    justify-content: flex-end; padding-top: var(--holo-dy); }
+  .holo-panel { position: relative; align-self: stretch; margin-right: var(--holo-dx); padding: 8px 12px;
+    display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--sc-line); background: var(--sc-face); }
+  .holo-head { font-size: 0.72em; letter-spacing: 0.08em; text-transform: uppercase; color: var(--secondary-text-color); }
+  .holo-face { position: absolute; pointer-events: none; filter: var(--sc-glow);
+    --holo-edge: linear-gradient(to bottom right, transparent calc(50% - 0.9px), var(--sc-line) 50%, transparent calc(50% + 0.9px)); }
+  .holo-face.top { left: -1px; top: calc(-1px - var(--holo-dy)); width: calc(100% + 2px + var(--holo-dx)); height: var(--holo-dy);
+    clip-path: polygon(0 100%, var(--holo-dx) 0, 100% 0, calc(100% - var(--holo-dx)) 100%);
+    background: var(--holo-edge) left / var(--holo-dx) 100% no-repeat, var(--holo-edge) right / var(--holo-dx) 100% no-repeat,
+      linear-gradient(var(--sc-line), var(--sc-line)) top / 100% 1px no-repeat, var(--sc-face-3); }
+  .holo-face.side { right: calc(-1px - var(--holo-dx)); top: calc(-1px - var(--holo-dy)); width: var(--holo-dx);
+    height: calc(100% + 2px + var(--holo-dy));
+    clip-path: polygon(0 var(--holo-dy), 100% 0, 100% calc(100% - var(--holo-dy)), 0 100%);
+    background: var(--holo-edge) top / 100% var(--holo-dy) no-repeat, var(--holo-edge) bottom / 100% var(--holo-dy) no-repeat,
+      linear-gradient(var(--sc-line), var(--sc-line)) right / 1px 100% no-repeat, var(--sc-face-2); }
+  .device-scene { width: min(100%, 250px); height: auto; }
+  .device-scene .logo { fill: var(--sc-face-3); stroke: var(--sc-line); stroke-width: 0.8; }
+  .device-scene .beam { fill: none; stroke: var(--sc-soft); stroke-width: 0.7; stroke-dasharray: 1.5 2.5; }
+  .device-scene .flow.beam { stroke: var(--sc-line); stroke-width: 1.4; stroke-dasharray: 2 6; }
+  .device-scene .led { fill: var(--sc-soft); }
+  .device-scene.l1 .led, .device-scene.l2 .led, .device-scene.l3 .led { fill: var(--sc-ok); }
+  .device-scene.l1 .led { opacity: 0.35; }
+  .device-scene.l2 .led { opacity: 0.7; }
 
   .house-scene .panel { fill: var(--sc-face-2); stroke: var(--sc-soft); stroke-width: 0.6; }
   .house-scene .panel.on { fill: var(--sc-pv); fill-opacity: var(--sc-panel); stroke: var(--sc-pv); }
