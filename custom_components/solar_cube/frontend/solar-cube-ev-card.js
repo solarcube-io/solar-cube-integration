@@ -519,8 +519,8 @@ class SolarCubeEvCard extends HTMLElement {
           <div class="art-box">
             ${chargerScene(tone, plugged)}
             <div class="readout${watts ? " active" : ""}">
-              <div class="big-power clickable" data-entity="${escapeHtml(r.power || "")}" title="${escapeHtml(t.history)}">${power.value}<span class="unit">${power.unit}</span></div>
-              <div class="big-power clickable" data-entity="${escapeHtml(r.current || "")}" title="${escapeHtml(t.history)}">${current === null ? "--" : current.toFixed(1)}<span class="unit">A</span></div>
+              <div class="big-power"${this._historyAttrs(r.power)}>${power.value}<span class="unit">${power.unit}</span></div>
+              <div class="big-power"${this._historyAttrs(r.current)}>${current === null ? "--" : current.toFixed(1)}<span class="unit">A</span></div>
             </div>
           </div>
         </div>
@@ -545,11 +545,12 @@ class SolarCubeEvCard extends HTMLElement {
   }
 
   /* One row of a small table: label, a bar for the share (none when unknown), value. */
-  _meterRow(label, share, cls, value) {
+  _meterRow(label, share, cls, value, entityId) {
     const meter = share === null
       ? "<span></span>"
       : `<span class="meter"><i class="${cls}" style="width:${r1(clamp01(share) * 100)}%"></i></span>`;
-    return `<span class="row-name">${escapeHtml(label)}</span>${meter}<span class="row-value">${escapeHtml(value)}</span>`;
+    const history = this._historyAttrs(entityId);
+    return `<span class="row-name"${history}>${escapeHtml(label)}</span>${meter}<span class="row-value"${history}>${escapeHtml(value)}</span>`;
   }
 
   _gridCard(keys, site) {
@@ -565,7 +566,7 @@ class SolarCubeEvCard extends HTMLElement {
     });
     const rows = phases
       .map((phase, index) => this._meterRow(`L${index + 1}`, phase.share, phase.hot ? "grid hot" : "grid",
-        `${phase.amps === null ? "--" : phase.amps.toFixed(1)} A`))
+        `${phase.amps === null ? "--" : phase.amps.toFixed(1)} A`, keys[PHASE_KEYS[index]]))
       .join("");
     const direction = grid === null || Math.abs(grid) < FLOW_THRESHOLD_W ? "" : grid > 0 ? t.importing : t.exporting;
     return `
@@ -574,13 +575,13 @@ class SolarCubeEvCard extends HTMLElement {
         <div class="site-body">
           <div class="site-art">${pylonScene(phases)}</div>
           <div class="site-data">
-            <div class="big-power">${gridText.value}<span class="unit">${gridText.unit}</span></div>
+            <div class="big-power"${this._historyAttrs(keys.grid_active_power)}>${gridText.value}<span class="unit">${gridText.unit}</span></div>
             <div class="label">${escapeHtml(direction)}</div>
             ${site.outside && site.evWatts > 0
               ? `<div class="label">${escapeHtml(t.chargersNow)} ${escapeHtml(this._powerText(site.evWatts))}</div>`
               : ""}
             <div class="rows">${rows}</div>
-            <div class="label">${limit === null ? "" : `${escapeHtml(t.limit)} ${limit.toFixed(0)} A ${escapeHtml(t.perPhase)}`}</div>
+            <div class="label">${limit === null ? "" : this._historyLink(keys.ev_phase_limit, `${t.limit} ${limit.toFixed(0)} A ${t.perPhase}`)}</div>
           </div>
         </div>
       </section>`;
@@ -665,7 +666,7 @@ class SolarCubeEvCard extends HTMLElement {
           <div class="site-art">${art}</div>
           <div class="site-data">
             <div class="label">${escapeHtml(t.evAdvice)}</div>
-            <div class="advice-level l${level ?? "x"}"><i></i><span>${escapeHtml(this._format(advice))}</span></div>
+            <div class="advice-level l${level ?? "x"}"><i></i><span>${this._historyLink(keys.ev_charge_advice, this._format(advice))}</span></div>
             ${reasons ? `<div class="label">${escapeHtml(reasons)}</div>` : ""}
             <div class="ems-window">${windowText}</div>
           </div>
@@ -727,10 +728,16 @@ class SolarCubeEvCard extends HTMLElement {
   }
 
   /* Tapping a run of the plan bar selects it (again: deselects). */
-  /* A value that opens Home Assistant's dialog with the history of its entity. */
+  /* Attributes that make an element open Home Assistant's dialog with the
+   * history of its entity (none without an entity). */
+  _historyAttrs(entityId) {
+    return entityId ? ` data-entity="${escapeHtml(entityId)}" title="${escapeHtml(this._t.history)}"` : "";
+  }
+
+  /* A text that opens the history of its entity. */
   _historyLink(entityId, text) {
     if (!entityId) return escapeHtml(text);
-    return `<span class="clickable" data-entity="${escapeHtml(entityId)}" title="${escapeHtml(this._t.history)}">${escapeHtml(text)}</span>`;
+    return `<span${this._historyAttrs(entityId)}>${escapeHtml(text)}</span>`;
   }
 
   _onClick(event) {
@@ -768,11 +775,12 @@ class SolarCubeEvCard extends HTMLElement {
     const total = pv + ess + grid;
     // Where the load comes from: each source's share of the supply.
     const rows = [
-      ["pv", t.fromPv, pv],
-      ["battery", t.fromBattery, ess],
-      ["grid", t.fromGrid, grid],
+      ["pv", t.fromPv, pv, keys.pv_active_power],
+      ["battery", t.fromBattery, ess, keys.ess_active_power],
+      ["grid", t.fromGrid, grid, keys.grid_active_power],
     ]
-      .map(([cls, label, watts]) => this._meterRow(label, total > 0 ? watts / total : 0, cls, this._powerText(watts)))
+      .map(([cls, label, watts, entityId]) =>
+        this._meterRow(label, total > 0 ? watts / total : 0, cls, this._powerText(watts), entityId))
       .join("");
     const evWatts = site.evWatts;
     const today = num(this._state(keys.daily_consumption_energy));
@@ -784,10 +792,10 @@ class SolarCubeEvCard extends HTMLElement {
         <div class="site-body">
           <div class="site-art">${art}</div>
           <div class="site-data">
-            <div class="big-power">${homeText.value}<span class="unit">${homeText.unit}</span></div>
+            <div class="big-power"${this._historyAttrs(keys.consumption_active_power)}>${homeText.value}<span class="unit">${homeText.unit}</span></div>
             <div class="label">${evWatts > 0 ? `${escapeHtml(t.chargersNow)} ${escapeHtml(this._powerText(evWatts))}` : ""}</div>
             <div class="rows">${rows}</div>
-            <div class="label">${escapeHtml(site.outside ? t.todayWithoutChargers : t.today)} ${today === null ? "--" : today.toFixed(1)} kWh</div>
+            <div class="label">${this._historyLink(keys.daily_consumption_energy, `${site.outside ? t.todayWithoutChargers : t.today} ${today === null ? "--" : today.toFixed(1)} kWh`)}</div>
           </div>
         </div>
       </section>`;
@@ -852,8 +860,8 @@ const STYLE = `
   .readout { position: absolute; left: 42%; right: 0; top: 2%; text-align: center; color: var(--secondary-text-color); }
   .readout.active { color: var(--primary-text-color); }
   .readout .big-power { line-height: 1.05; }
-  .clickable { cursor: pointer; }
-  .clickable:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+  [data-entity] { cursor: pointer; }
+  [data-entity]:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
   .status { text-align: center; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.15em; }
   .status.charging { color: var(--sc-ok); }
   .status.connected { color: var(--sc-info); }
