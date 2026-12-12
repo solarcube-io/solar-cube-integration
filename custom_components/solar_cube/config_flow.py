@@ -17,6 +17,8 @@ from .const import (
     CONF_EV_CHARGE_ENERGY_KWH,
     CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
+    CONF_HVAC_HEAT_PUMP_TYPE,
+    CONF_HVAC_HEATING_SYSTEM,
     CONF_IMPORT_DASHBOARDS,
     CONF_LANGUAGE,
     CONF_ORG,
@@ -28,6 +30,8 @@ from .const import (
     DEFAULT_EV_CHARGE_ENERGY_KWH,
     DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
+    DEFAULT_HVAC_HEAT_PUMP_TYPE,
+    DEFAULT_HVAC_HEATING_SYSTEM,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_NAME,
     DEFAULT_ORG,
@@ -36,6 +40,8 @@ from .const import (
     DEFAULT_URL,
     DOMAIN,
     EV_IN_GRID_METER_CHOICES,
+    HVAC_HEAT_PUMP_TYPE_CHOICES,
+    HVAC_HEATING_SYSTEM_CHOICES,
     INTERNAL_OPTION_KEYS,
     SUPPORTED_LANGUAGES,
     normalize_language,
@@ -287,6 +293,12 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_EV_CHARGE_ENERGY_KWH: user_input.get(
                             CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
                         ),
+                        CONF_HVAC_HEAT_PUMP_TYPE: user_input.get(
+                            CONF_HVAC_HEAT_PUMP_TYPE, DEFAULT_HVAC_HEAT_PUMP_TYPE
+                        ),
+                        CONF_HVAC_HEATING_SYSTEM: user_input.get(
+                            CONF_HVAC_HEATING_SYSTEM, DEFAULT_HVAC_HEATING_SYSTEM
+                        ),
                         CONF_RUN_FRONTEND_INSTALLER: user_input.get(
                             CONF_RUN_FRONTEND_INSTALLER,
                             DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -388,6 +400,26 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=0, max=200)),
+                vol.Required(
+                    CONF_HVAC_HEAT_PUMP_TYPE,
+                    default=current.get(CONF_HVAC_HEAT_PUMP_TYPE, DEFAULT_HVAC_HEAT_PUMP_TYPE),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(HVAC_HEAT_PUMP_TYPE_CHOICES),
+                        translation_key=CONF_HVAC_HEAT_PUMP_TYPE,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_HVAC_HEATING_SYSTEM,
+                    default=current.get(CONF_HVAC_HEATING_SYSTEM, DEFAULT_HVAC_HEATING_SYSTEM),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(HVAC_HEATING_SYSTEM_CHOICES),
+                        translation_key=CONF_HVAC_HEATING_SYSTEM,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
             }
         )
 

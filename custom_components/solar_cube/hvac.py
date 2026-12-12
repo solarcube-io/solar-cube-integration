@@ -1,12 +1,13 @@
-"""Heat pumps and air conditioners of the site for the Solar Cube HVAC panel.
+"""Heat pumps, air conditioners, water heaters and boilers for the Solar Cube HVAC panel.
 
-The units are found in the live data by their channels (see
+The OpenEMS units are found in the live data by their channels (see
 api.is_hvac_device), so a site gets entities for however many it has, and a unit
-added later gets its entities without a restart. Each unit is a device of its
-own with a few read-only entities; an entity is added once the unit reports one
-of the channels it shows, so a driver without a fan speed or a power reading
-gets no empty entity for it. Every entity carries the unit's component id, its
-number and its role as attributes: the HVAC panel's card finds the units through
+added later gets its entities without a restart; a boiler or a hot water
+cylinder that only the profile declares gets a device too (hvac_model). Each unit
+is a device of its own with a few read-only entities; an entity is added once
+the unit reports what it shows, so a driver without a fan speed or a power
+reading gets no empty entity for it. Every entity carries the unit's id, number,
+kind and its role as attributes: the HVAC panel's card finds the units through
 those, whatever the entity ids have been renamed to.
 """
 from __future__ import annotations
@@ -14,8 +15,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
+from .api import HEATING_ELEMENT_PHASE_POWERS, is_sg_ready, water_heater_signature
 from .const import DOMAIN
 from .coordinator import SolarCubeHvacCoordinator
+from .hvac_model import KINDS
 from .load_advice import LEVELS
 
 from homeassistant.config_entries import ConfigEntry
@@ -29,6 +32,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 # is the one the EV chargers use.
 ATTR_HVAC = "solar_cube_hvac"
 ATTR_HVAC_NUMBER = "solar_cube_hvac_number"
+ATTR_HVAC_KIND = "solar_cube_hvac_kind"
 ATTR_ROLE = "solar_cube_role"
 
 # Operating mode as Heat.Tuya reports it; other HVAC drivers use the same values.
@@ -36,8 +40,12 @@ ATTR_ROLE = "solar_cube_role"
 MODES: dict[int, str] = {0: "cool", 1: "heat", 2: "auto", 3: "dry", 4: "fan_only"}
 FAN_SPEEDS: dict[int, str] = {0: "auto", 1: "low", 2: "mid", 3: "high"}
 
+# SG Ready states: the Solar Cube controller's SgReadyState (1..4) and the
+# OpenEMS controller's Status (0..3) name the same four.
+SG_READY_STATES: tuple[str, ...] = ("lock", "normal", "recommended", "forced")
+
 # What the unit does: off, running in its mode ("on" when the mode is unknown),
-# or out of reach.
+# a water heater waiting or at its temperature, or out of reach.
 _RUNNING_STATES: dict[str, str] = {
     "heat": "heating",
     "cool": "cooling",
@@ -45,9 +53,22 @@ _RUNNING_STATES: dict[str, str] = {
     "dry": "drying",
     "fan_only": "fan",
 }
-STATES: tuple[str, ...] = ("off", *_RUNNING_STATES.values(), "on", "no_connection")
+STATES: tuple[str, ...] = (
+    "off",
+    *_RUNNING_STATES.values(),
+    "on",
+    "standby",
+    "target_reached",
+    "no_connection",
+)
+# A heating rod counts as heating from this power.
+HEATING_THRESHOLD_W = 50.0
+# Controller.Io.HeatingElement Status: 1..3 active, 4 done, 5 unreachable.
+_ELEMENT_ACTIVE = frozenset({1, 2, 3})
+_ELEMENT_DONE = 4
+_ELEMENT_UNREACHABLE = 5
 
-# The Solar Cube control of the units: none, a controller without advice, the
+# The Solar Cube control of a unit: none, a controller without advice, the
 # advice level it follows, or "comfort" while it runs a unit below that level
 # because a room is too cold.
 SMART_HEATING_STATES: tuple[str, ...] = ("not_managed", "no_advice", *LEVELS, "comfort")
@@ -87,7 +108,9 @@ def _flag(value: Any) -> bool | None:
 
 
 def switched_on(fields: dict[str, Any]) -> bool | None:
-    return _flag(fields.get("OnOff"))
+    """The unit's on/off switch, or the water heater controller's heater."""
+
+    return _flag(fields.get("OnOff", fields.get("HeaterOn")))
 
 
 def hvac_mode(fields: dict[str, Any]) -> str | None:
@@ -100,25 +123,100 @@ def fan_speed(fields: dict[str, Any]) -> str | None:
     return None if value is None else FAN_SPEEDS.get(int(value))
 
 
+def sg_ready_state(fields: dict[str, Any]) -> str | None:
+    if "SgReadyState" in fields:
+        value = _number(fields.get("SgReadyState"))
+        index = None if value is None else int(value) - 1
+    elif is_sg_ready(fields):
+        value = _number(fields.get("Status"))
+        index = None if value is None else int(value)
+    else:
+        return None
+    return SG_READY_STATES[index] if index is not None and 0 <= index < 4 else None
+
+
+def heating_level(fields: dict[str, Any]) -> int | None:
+    """The relay heating element's level: the number of phases switched on."""
+
+    value = _number(fields.get("Level"))
+    return int(value) if value is not None and 0 <= value <= 3 else None
+
+
+def target_temperature(fields: dict[str, Any]) -> float | None:
+    return deci_celsius(fields.get("TargetTemperature", fields.get("TemperatureSetpoint")))
+
+
+def unit_power(fields: dict[str, Any]) -> float | None:
+    """The unit's power: its meter, or the relay heating element's phases."""
+
+    power = _number(fields.get("ActivePower"))
+    if power is not None:
+        return round(power, 1)
+    phases = [_number(fields.get(channel)) for channel in HEATING_ELEMENT_PHASE_POWERS]
+    known = [value for value in phases if value is not None]
+    return round(sum(known), 1) if known else None
+
+
 def communication_failed(fields: dict[str, Any]) -> bool | None:
     """On while the unit (or its bridge) cannot be reached; None when unknown."""
 
     flags = [_flag(fields.get(channel)) for channel in COMMUNICATION_CHANNELS]
+    status = _number(fields.get("Status")) if "Level" in fields else None
+    if status is not None:
+        flags.append(int(status) == _ELEMENT_UNREACHABLE)
     known = [flag for flag in flags if flag is not None]
     if not known:
         return None
     return any(known)
 
 
-def hvac_state(fields: dict[str, Any]) -> str | None:
+def _water_heater_state(fields: dict[str, Any]) -> str | None:
+    kind = water_heater_signature(fields)
+    if kind == "relay_element":
+        status = _number(fields.get("Status"))
+        level = heating_level(fields)
+        if (level or 0) > 0 or (status is not None and int(status) in _ELEMENT_ACTIVE):
+            return "heating"
+        if status is not None and int(status) == _ELEMENT_DONE:
+            return "target_reached"
+        return None if level is None and status is None else "off"
+    if kind == "element":
+        if _flag(fields.get("TemperatureLimitReached")):
+            return "target_reached"
+        power = unit_power(fields)
+        if _flag(fields.get("Heater123CurrentFlow")) or (power or 0) >= HEATING_THRESHOLD_W:
+            return "heating"
+        return "standby"
+    on = switched_on(fields)
+    if on is not None:
+        return "heating" if on else "off"
+    return _sg_ready_unit_state(fields)
+
+
+def _sg_ready_unit_state(fields: dict[str, Any]) -> str | None:
+    """A heat pump behind SG Ready relays: locked is off, normal runs by itself."""
+
+    state = sg_ready_state(fields)
+    if state is None:
+        return None
+    return {"lock": "off", "normal": "on"}.get(state, "heating")
+
+
+def hvac_state(fields: dict[str, Any], info: dict[str, Any]) -> str | None:
     if communication_failed(fields):
         return "no_connection"
+    if info.get("kind") == "water_heater":
+        return _water_heater_state(fields)
     on = switched_on(fields)
     if on is None:
-        return None
+        return _sg_ready_unit_state(fields)
     if not on:
         return "off"
-    return _RUNNING_STATES.get(hvac_mode(fields) or "", "on")
+    running = _RUNNING_STATES.get(hvac_mode(fields) or "")
+    if running is not None:
+        return running
+    # Switched on in an unknown mode: a central heating heat pump heats.
+    return "on" if info.get("type") == "split" else "heating"
 
 
 def smart_heating(controller: dict[str, Any] | None) -> str:
@@ -132,20 +230,82 @@ def smart_heating(controller: dict[str, Any] | None) -> str:
     return LEVELS[int(level)]
 
 
-def sort_key(component: str) -> tuple[int, str]:
-    return (hvac_number(component), component)
+def comfort_temperature(
+    controller: dict[str, Any] | None, info: dict[str, Any]
+) -> tuple[float | None, bool | None]:
+    """The comfort temperature [°C] the controller runs a room unit below, and
+    whether that comfort floor is on.
+
+    The controller's ComfortTemperature (deci-°C; 0 switches the floor off); with
+    an older OpenEMS without that channel, the profile's heating comfort
+    temperature (°C). (None, None) when neither is known, or for a unit no
+    heating controller drives.
+    """
+
+    if controller is None or "TargetOnOff" not in controller:
+        return None, None
+    if "ComfortTemperature" in controller:
+        value = deci_celsius(controller.get("ComfortTemperature"))
+    else:
+        value = _number(info.get("profile_comfort_temperature"))
+    if value is None:
+        return None, None
+    return (value, True) if value > 0 else (None, False)
+
+
+def controller_for(
+    fields: dict[str, Any], info: dict[str, Any], controllers: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The Solar Cube controller that drives the unit, if any.
+
+    An SG Ready or water heater controller of Solar Cube is the unit itself (it
+    has the advice level it follows). A room unit is driven by the heating
+    controller of the site; its target (a unit or a cluster of them) is
+    configuration, not data, so it is taken to drive every room unit, and with
+    several, the first one by id. Other units are not driven by Solar Cube.
+    """
+
+    if "AdviceLevel" in fields:
+        return fields
+    if info.get("kind") != "heat_pump" or is_sg_ready(fields) or not controllers:
+        return None
+    return controllers[min(controllers)]
+
+
+def unit_name(unit: str, info: dict[str, Any]) -> str:
+    """The device name: by what the unit is, numbered after its OpenEMS id."""
+
+    kind = info.get("kind")
+    if kind == "boiler":
+        return "Boiler"
+    if kind == "water_heater":
+        base = "Water Heater"
+    elif info.get("type") == "split":
+        base = "Air Conditioner"
+    else:
+        base = "Heat Pump"
+    number = hvac_number(unit)
+    return f"{base} {number}" if number else base
+
+
+def sort_key(unit: str, info: dict[str, Any]) -> tuple[int, int, str]:
+    """Heat pumps and air conditioners first, then water heaters, then a boiler."""
+
+    kind = info.get("kind")
+    return (KINDS.index(kind) if kind in KINDS else len(KINDS), hvac_number(unit), unit)
 
 
 class SolarCubeHvacEntity(CoordinatorEntity[SolarCubeHvacCoordinator]):
     """Common base of the entities of one HVAC unit.
 
-    Unavailable while the live data has no value of that unit (the component
-    was removed, or OpenEMS stopped writing).
+    An OpenEMS unit is unavailable while the live data has no value of it (the
+    component was removed, or OpenEMS stopped writing); a declared one while the
+    profile or the options no longer declare it.
     """
 
     _attr_should_poll = False
     # Constant per entity: kept out of every recorded state.
-    _unrecorded_attributes = frozenset({ATTR_HVAC, ATTR_HVAC_NUMBER, ATTR_ROLE})
+    _unrecorded_attributes = frozenset({ATTR_HVAC, ATTR_HVAC_NUMBER, ATTR_HVAC_KIND, ATTR_ROLE})
 
     def __init__(
         self,
@@ -160,42 +320,49 @@ class SolarCubeHvacEntity(CoordinatorEntity[SolarCubeHvacCoordinator]):
         super().__init__(coordinator)
         self._device = device
         self._role = role
-        number = hvac_number(device)
-        title = entry.title
+        info = self._info or {}
+        self._kind = info.get("kind")
+        self._declared = device not in ((coordinator.data or {}).get("devices") or {})
+        device_name = f"{entry.title} {unit_name(device, info)}"
         self._attr_unique_id = f"{unique_id_prefix}_{device}_{role}"
-        self._attr_name = f"{title} Heat Pump {number} {name}"
+        self._attr_name = f"{device_name} {name}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{unique_id_prefix}_{device}")},
-            name=f"{title} Heat Pump {number}",
+            name=device_name,
             manufacturer="Solar Cube",
-            model="Heat pump / air conditioner",
+            model={
+                "boiler": "Boiler",
+                "water_heater": "Water heater",
+            }.get(self._kind or "", "Heat pump / air conditioner"),
             # No via_device: Home Assistant 2026.12 deprecates it for via_device_id,
             # which older versions do not know, and the link is only cosmetic.
         )
 
     @property
+    def _info(self) -> dict[str, Any] | None:
+        return ((self.coordinator.data or {}).get("units") or {}).get(self._device)
+
+    @property
     def _fields(self) -> dict[str, Any] | None:
-        return ((self.coordinator.data or {}).get("devices") or {}).get(self._device)
+        fields = ((self.coordinator.data or {}).get("devices") or {}).get(self._device)
+        if fields is None and self._declared and self._info is not None:
+            return {}
+        return fields
 
     @property
     def _controller(self) -> dict[str, Any] | None:
-        """The controller that follows the heating advice, if the site has one.
-
-        Its target (a unit or a cluster of them) is configuration, not data, so it
-        is taken to drive every unit; with several, the first one by id.
-        """
-
         controllers = (self.coordinator.data or {}).get("controllers") or {}
-        return controllers[min(controllers)] if controllers else None
+        return controller_for(self._fields or {}, self._info or {}, controllers)
 
     @property
     def available(self) -> bool:
-        return super().available and self._fields is not None
+        return super().available and self._info is not None and self._fields is not None
 
     def _discovery_attributes(self) -> dict[str, Any]:
         return {
             ATTR_HVAC: self._device,
             ATTR_HVAC_NUMBER: hvac_number(self._device),
+            ATTR_HVAC_KIND: self._kind,
             ATTR_ROLE: self._role,
         }
 
@@ -204,8 +371,8 @@ class HvacDescription(Protocol):
     """What the entity adder needs from an entity description."""
 
     key: str
-    # The entity is added once the unit reports one of these; none: always.
-    channels: tuple[str, ...]
+    # Whether the unit has what the entity shows: its fields, its controller, its info.
+    present: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], bool]
 
 
 @callback
@@ -217,7 +384,7 @@ def async_add_hvac_entities(
     entity_for: Callable[[str, Any], Entity],
     site_entities: Callable[[], Iterable[Entity]] | None = None,
 ) -> None:
-    """Add the entities of each unit once the live data has what they show.
+    """Add the entities of each unit once the data has what they show.
 
     Checked again on every update, so a unit added later, or a channel a unit
     starts to report, gets its entities without a restart. ``site_entities`` are
@@ -231,19 +398,22 @@ def async_add_hvac_entities(
     @callback
     def _add_new_entities() -> None:
         nonlocal site_added
-        devices = (coordinator.data or {}).get("devices") or {}
+        data = coordinator.data or {}
+        units = data.get("units") or {}
+        devices = data.get("devices") or {}
+        controllers = data.get("controllers") or {}
         entities: list[Entity] = []
-        for device in sorted(devices, key=sort_key):
-            fields = devices[device]
+        for unit in sorted(units, key=lambda unit: sort_key(unit, units[unit])):
+            info = units[unit]
+            fields = devices.get(unit, {})
+            controller = controller_for(fields, info, controllers)
             for description in descriptions:
-                if (device, description.key) in added:
+                if (unit, description.key) in added:
                     continue
-                if description.channels and not any(
-                    channel in fields for channel in description.channels
-                ):
+                if not description.present(fields, controller, info):
                     continue
-                added.add((device, description.key))
-                entities.append(entity_for(device, description))
+                added.add((unit, description.key))
+                entities.append(entity_for(unit, description))
         if not entities:
             return
         if site_entities is not None and not site_added:

@@ -14,9 +14,13 @@ from .const import (
     CONF_EV_CHARGE_ENERGY_KWH,
     CONF_EV_CHARGERS_IN_GRID_METER,
     CONF_EV_PHASE_LIMIT_A,
+    CONF_HVAC_HEAT_PUMP_TYPE,
+    CONF_HVAC_HEATING_SYSTEM,
     DEFAULT_EV_CHARGE_ENERGY_KWH,
     DEFAULT_EV_CHARGERS_IN_GRID_METER,
     DEFAULT_EV_PHASE_LIMIT_A,
+    DEFAULT_HVAC_HEAT_PUMP_TYPE,
+    DEFAULT_HVAC_HEATING_SYSTEM,
     DOMAIN,
     EV_IDLE_UPDATE_INTERVAL,
     EV_SESSION_UPDATE_INTERVAL,
@@ -32,11 +36,13 @@ from .const import (
     PROFILE_EV_IN_GRID_METER_FIELD,
     PROFILE_EV_MIN_POWER_FIELD,
     PROFILE_GRID_MAX_POWER_FIELD,
+    PROFILE_HVAC_FIELDS,
     PROFILE_MEASUREMENT,
     PROFILE_UPDATE_INTERVAL,
     UPDATE_INTERVAL,
 )
 from .counter_guard import CounterGuard
+from .hvac_model import build_units
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -537,10 +543,12 @@ class SolarCubeHvacCoordinator(_SolarCubeCoordinator):
     """Coordinator for the heat pumps and air conditioners (HVAC units).
 
     Data: ``{"devices": {"heat0": {...}}, "controllers": {"ctrlHeat0":
-    {...}}, "phase_limit_a": float | None}``. A unit found once stays known for
-    the rest of the run, so it keeps its entities (and shows its lost
-    connection) while it cannot be reached. Polls as often as the live data while
-    the site has units and every few minutes otherwise.
+    {...}}, "units": {"heat0": {...}, "boiler": {...}}, "phase_limit_a":
+    float | None}``; ``units`` (see hvac_model.build_units) also lists the
+    devices only the profile declares. A unit found once stays known for the
+    rest of the run, so it keeps its entities (and shows its lost connection)
+    while it cannot be reached. Polls as often as the live data while the site
+    has units and every few minutes otherwise.
     """
 
     def __init__(
@@ -551,46 +559,55 @@ class SolarCubeHvacCoordinator(_SolarCubeCoordinator):
     ) -> None:
         super().__init__(hass, api, entry_data, "hvac", HVAC_UPDATE_INTERVAL)
         self._known: set[str] = set()
-        self._grid_max_power_kw: Any = None
+        self._profile: dict[str, Any] = {}
         self._profile_checked: Any = None
 
-    async def _async_grid_max_power_kw(self) -> Any:
-        """The grid connection power of the profile, read at most every half hour."""
+    async def _async_profile(self) -> dict[str, Any]:
+        """The profile fields the HVAC panel uses, read at most every half hour."""
         now = dt_util.utcnow()
         if (
             self._profile_checked is not None
             and now - self._profile_checked < PROFILE_UPDATE_INTERVAL
         ):
-            return self._grid_max_power_kw
+            return self._profile
         self._profile_checked = now
         try:
-            profile = await self.api.async_query_last_batch(
+            self._profile = await self.api.async_query_last_batch(
                 bucket=PROFILE_BUCKET,
                 measurement=PROFILE_MEASUREMENT,
-                fields=[PROFILE_GRID_MAX_POWER_FIELD],
+                fields=[PROFILE_GRID_MAX_POWER_FIELD, *PROFILE_HVAC_FIELDS.values()],
                 range_start="-30d",
             )
         except SolarCubeApiRequestError as err:
             # Older hems_agent versions write no profile snapshot.
             _LOGGER.debug("No profile snapshot for the HVAC panel: %s", err)
-        else:
-            self._grid_max_power_kw = profile.get(PROFILE_GRID_MAX_POWER_FIELD)
-        return self._grid_max_power_kw
+        return self._profile
 
     async def _async_fetch(self) -> dict[str, Any]:
         data: dict[str, Any] = await self.api.async_get_hvac_devices(
             bucket=self.entry_data[CONF_DATA_BUCKET], known=sorted(self._known)
         )
         self._known.update(data["devices"])
-        self.update_interval = (
-            HVAC_UPDATE_INTERVAL if data["devices"] else HVAC_IDLE_UPDATE_INTERVAL
+        profile = await self._async_profile()
+        option = self.entry_data.get(CONF_HVAC_HEAT_PUMP_TYPE, DEFAULT_HVAC_HEAT_PUMP_TYPE)
+        data["units"] = build_units(
+            data["devices"],
+            heat_pump_option=option,
+            heating_system_option=self.entry_data.get(
+                CONF_HVAC_HEATING_SYSTEM, DEFAULT_HVAC_HEATING_SYSTEM
+            ),
+            profile={key: profile.get(field) for key, field in PROFILE_HVAC_FIELDS.items()},
         )
         data["phase_limit_a"] = (
             phase_limit_amps(
                 self.entry_data.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
-                await self._async_grid_max_power_kw(),
+                profile.get(PROFILE_GRID_MAX_POWER_FIELD),
             )
-            if data["devices"]
+            if data["units"]
             else None
+        )
+        # The declared devices have no live values to poll for.
+        self.update_interval = (
+            HVAC_UPDATE_INTERVAL if data["devices"] else HVAC_IDLE_UPDATE_INTERVAL
         )
         return data

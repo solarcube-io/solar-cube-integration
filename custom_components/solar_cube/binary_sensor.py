@@ -187,11 +187,10 @@ class SolarCubeEvProblemBinarySensor(SolarCubeEvChargerEntity, BinarySensorEntit
 
 @dataclass(frozen=True, kw_only=True)
 class SolarCubeHvacBinarySensorDescription(BinarySensorEntityDescription):
-    """One binary sensor of each HVAC unit, added once the unit reports one of
-    ``channels``."""
+    """One binary sensor of each HVAC unit that reports what it shows."""
 
     is_on: Callable[[dict[str, Any]], bool | None]
-    channels: tuple[str, ...]
+    present: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], bool]
 
 
 HVAC_BINARY_SENSORS: tuple[SolarCubeHvacBinarySensorDescription, ...] = (
@@ -199,7 +198,7 @@ HVAC_BINARY_SENSORS: tuple[SolarCubeHvacBinarySensorDescription, ...] = (
         key="on_off",
         name="Switched On",
         device_class=BinarySensorDeviceClass.POWER,
-        channels=("OnOff",),
+        present=lambda fields, _c, _i: "OnOff" in fields or "HeaterOn" in fields,
         is_on=switched_on,
     ),
     # On while the unit (or the bridge it is reached through) does not answer.
@@ -207,7 +206,8 @@ HVAC_BINARY_SENSORS: tuple[SolarCubeHvacBinarySensorDescription, ...] = (
         key="problem",
         name="Problem",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        channels=COMMUNICATION_CHANNELS,
+        present=lambda fields, _c, _i: any(c in fields for c in COMMUNICATION_CHANNELS)
+        or {"Level", "Status"} <= set(fields),
         is_on=communication_failed,
     ),
 )

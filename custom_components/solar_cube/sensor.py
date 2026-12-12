@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from .api import HEATING_ELEMENT_PHASE_POWERS, is_sg_ready
 from .const import DATA_ENTRIES, DEFAULT_CURRENCY, DEFAULT_NAME, DOMAIN
 from .coordinator import (
     LAST_UPDATE_KEY,
@@ -34,15 +35,28 @@ from .ev import (
 from .hvac import (
     FAN_SPEEDS,
     MODES,
+    SG_READY_STATES,
     SMART_HEATING_STATES,
     STATES,
     SolarCubeHvacEntity,
     async_add_hvac_entities,
+    comfort_temperature,
     deci_celsius,
     fan_speed,
+    heating_level,
     hvac_mode,
     hvac_state,
+    sg_ready_state,
     smart_heating,
+    target_temperature,
+    unit_power,
+)
+from .hvac_model import (
+    FUELS,
+    HEAT_PUMP_TYPES,
+    ROLES,
+    WATER_HEATER_TYPES,
+    temperature_roles,
 )
 from .load_advice import (
     LEVELS,
@@ -73,6 +87,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.typing import DiscoveryInfoType
@@ -958,44 +973,130 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
 
 @dataclass(frozen=True, kw_only=True)
 class SolarCubeHvacSensorDescription(SensorEntityDescription):
-    """One sensor of each HVAC unit: its value from the unit's fields and those
-    of the heating controller (None if the site has none). Added once the unit
-    reports one of ``channels`` (none: always)."""
+    """One sensor of each HVAC unit that has what it shows (``present``): its
+    value from the unit's fields, its Solar Cube controller (None without one)
+    and what the unit is (hvac_model.build_units)."""
 
-    value: Callable[[dict[str, Any], dict[str, Any] | None], Any]
-    channels: tuple[str, ...] = ()
-    attributes: Callable[[dict[str, Any], dict[str, Any] | None], dict[str, Any]] | None = None
+    value: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], Any]
+    present: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], bool]
+    attributes: (
+        Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], dict[str, Any]] | None
+    ) = None
 
 
-def _hvac_controller_attributes(_fields: Any, controller: dict[str, Any] | None) -> dict[str, Any]:
+def _kind(*kinds: str, live: bool = True) -> Callable[..., bool]:
+    """Present for these kinds of unit; ``live``: only for the OpenEMS units."""
+
+    def present(fields: dict[str, Any], _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") in kinds and (bool(fields) or not live)
+
+    return present
+
+
+def _has(*channels: str, kinds: tuple[str, ...] = ("heat_pump", "water_heater")) -> Callable[..., bool]:
+    def present(fields: dict[str, Any], _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") in kinds and any(channel in fields for channel in channels)
+
+    return present
+
+
+def _has_temperature(role: str) -> Callable[..., bool]:
+    def present(fields: dict[str, Any], _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") == "heat_pump" and role in temperature_roles(fields)
+
+    return present
+
+
+def _temperature(role: str) -> Callable[..., float | None]:
+    def value(fields: dict[str, Any], _controller: Any, _info: Any) -> float | None:
+        channel = temperature_roles(fields).get(role)
+        return None if channel is None else deci_celsius(fields.get(channel))
+
+    return value
+
+
+def _controller_attributes(
+    _fields: Any, controller: dict[str, Any] | None, _info: Any
+) -> dict[str, Any]:
     controller = controller or {}
     flags = {
         key: None if controller.get(channel) is None else bool(controller[channel])
-        for key, channel in (("target_on", "TargetOnOff"), ("comfort_active", "ComfortActive"))
+        for key, channel in (
+            ("target_on", "TargetOnOff"),
+            ("heater_on", "HeaterOn"),
+            ("comfort_active", "ComfortActive"),
+        )
     }
     return {"advice_level": _ev_number(controller, "AdviceLevel"), **flags}
 
 
+def _relations(_fields: Any, _controller: Any, info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "role": info.get("role"),
+        "heats_water": info.get("heats_water", False),
+        "heated_by_heat_pump": info.get("heated_by_heat_pump", False),
+        "source": info.get("source"),
+    }
+
+
+def _temperature_sensor(key: str, name: str, **kwargs: Any) -> SolarCubeHvacSensorDescription:
+    return SolarCubeHvacSensorDescription(
+        key=key,
+        name=name,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        **kwargs,
+    )
+
+
 HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
-    SolarCubeHvacSensorDescription(
-        key="room_temperature",
-        name="Room Temperature",
-        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        device_class=SensorDeviceClass.TEMPERATURE,
-        state_class=SensorStateClass.MEASUREMENT,
-        suggested_display_precision=1,
-        channels=("Temperature",),
-        value=lambda fields, _: deci_celsius(fields.get("Temperature")),
+    _temperature_sensor(
+        "room_temperature",
+        "Room Temperature",
+        present=_has("Temperature", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: deci_celsius(fields.get("Temperature")),
     ),
-    SolarCubeHvacSensorDescription(
-        key="target_temperature",
-        name="Target Temperature",
-        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        device_class=SensorDeviceClass.TEMPERATURE,
-        state_class=SensorStateClass.MEASUREMENT,
-        suggested_display_precision=1,
-        channels=("TargetTemperature",),
-        value=lambda fields, _: deci_celsius(fields.get("TargetTemperature")),
+    _temperature_sensor(
+        "tank_temperature",
+        "Tank Temperature",
+        present=_has("Temperature", kinds=("water_heater",)),
+        value=lambda fields, _c, _i: deci_celsius(fields.get("Temperature")),
+    ),
+    _temperature_sensor(
+        "target_temperature",
+        "Target Temperature",
+        present=_has("TargetTemperature", "TemperatureSetpoint"),
+        value=lambda fields, _c, _i: target_temperature(fields),
+    ),
+    *(
+        _temperature_sensor(
+            f"{role}_temperature",
+            f"{name} Temperature",
+            present=_has_temperature(role),
+            value=_temperature(role),
+        )
+        for role, name in (
+            ("flow", "Flow"),
+            ("return", "Return"),
+            ("dhw", "Hot Water"),
+            ("outdoor", "Outdoor"),
+            ("brine_in", "Brine In"),
+            ("brine_out", "Brine Out"),
+        )
+    ),
+    _temperature_sensor(
+        "comfort_temperature",
+        "Comfort Temperature",
+        present=lambda _f, controller, info: comfort_temperature(controller, info)[1] is not None,
+        value=lambda _f, controller, info: comfort_temperature(controller, info)[0],
+        attributes=lambda _f, controller, info: {
+            "comfort_floor": {True: "on", False: "off"}.get(comfort_temperature(controller, info)[1]),
+            "comfort_active": None
+            if (controller or {}).get("ComfortActive") is None
+            else bool(controller["ComfortActive"]),
+        },
     ),
     SolarCubeHvacSensorDescription(
         key="state",
@@ -1003,7 +1104,8 @@ HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=list(STATES),
         translation_key="hvac_state",
-        value=lambda fields, _: hvac_state(fields),
+        present=_kind("heat_pump", "water_heater"),
+        value=lambda fields, _c, info: hvac_state(fields, info),
     ),
     SolarCubeHvacSensorDescription(
         key="mode",
@@ -1011,8 +1113,8 @@ HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=list(MODES.values()),
         translation_key="hvac_mode",
-        channels=("Mode",),
-        value=lambda fields, _: hvac_mode(fields),
+        present=_has("Mode", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: hvac_mode(fields),
     ),
     SolarCubeHvacSensorDescription(
         key="fan_speed",
@@ -1020,8 +1122,8 @@ HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=list(FAN_SPEEDS.values()),
         translation_key="hvac_fan_speed",
-        channels=("FanSpeed",),
-        value=lambda fields, _: fan_speed(fields),
+        present=_has("FanSpeed", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: fan_speed(fields),
     ),
     SolarCubeHvacSensorDescription(
         key="power",
@@ -1029,8 +1131,24 @@ HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
-        channels=("ActivePower",),
-        value=lambda fields, _: _ev_number(fields, "ActivePower"),
+        present=_has("ActivePower", *HEATING_ELEMENT_PHASE_POWERS),
+        value=lambda fields, _c, _i: unit_power(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heating_level",
+        name="Heating Level",
+        state_class=SensorStateClass.MEASUREMENT,
+        present=_has("Level", kinds=("water_heater",)),
+        value=lambda fields, _c, _i: heating_level(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="sg_ready",
+        name="SG Ready",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SG_READY_STATES),
+        translation_key="hvac_sg_ready",
+        present=lambda fields, _c, _i: is_sg_ready(fields),
+        value=lambda fields, _c, _i: sg_ready_state(fields),
     ),
     SolarCubeHvacSensorDescription(
         key="smart_heating",
@@ -1038,8 +1156,49 @@ HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENUM,
         options=list(SMART_HEATING_STATES),
         translation_key="hvac_smart_heating",
-        value=lambda _, controller: smart_heating(controller),
-        attributes=_hvac_controller_attributes,
+        present=_kind("heat_pump", "water_heater"),
+        value=lambda _f, controller, _i: smart_heating(controller),
+        attributes=_controller_attributes,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heat_pump_type",
+        name="Type",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(HEAT_PUMP_TYPES),
+        translation_key="hvac_heat_pump_type",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        present=_kind("heat_pump"),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="water_heater_type",
+        name="Heat Source",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(WATER_HEATER_TYPES),
+        translation_key="hvac_water_heater_type",
+        present=_kind("water_heater", live=False),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="fuel",
+        name="Fuel",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FUELS),
+        translation_key="hvac_fuel",
+        present=_kind("boiler", live=False),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heating_role",
+        name="Heating Role",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(ROLES),
+        translation_key="hvac_heating_role",
+        present=lambda _f, _c, info: info.get("role") is not None,
+        value=lambda _f, _c, info: info.get("role"),
     ),
 )
 
@@ -1069,17 +1228,17 @@ class SolarCubeHvacSensor(SolarCubeHvacEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
-        fields = self._fields
-        if fields is None:
+        fields, info = self._fields, self._info
+        if fields is None or info is None:
             return None
-        return self.entity_description.value(fields, self._controller)
+        return self.entity_description.value(fields, self._controller, info)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         attributes = self._discovery_attributes()
-        fields = self._fields
-        if fields is not None and self.entity_description.attributes is not None:
-            attributes.update(self.entity_description.attributes(fields, self._controller))
+        fields, info = self._fields, self._info
+        if fields is not None and info is not None and self.entity_description.attributes:
+            attributes.update(self.entity_description.attributes(fields, self._controller, info))
         return attributes
 
 

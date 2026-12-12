@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
@@ -104,12 +105,18 @@ def parse_ev_fields(values: dict[str, Any]) -> dict[str, dict[str, dict[str, Any
     return {"chargers": chargers, "controllers": controllers}
 
 
-# Heat pumps and air conditioners (HVAC units), found by their channels rather
-# than by their component ids or drivers: a unit has a room temperature together
-# with a setpoint or an on/off switch (OpenEMS Heat nature plus the controls, as
-# Heat.Tuya has them). Clusters (heatCluster0, ...) repeat their members'
-# values and are left out. A controller that follows the hems heating advice
-# has the advice level and the on/off it decided.
+# Heat pumps, air conditioners and water heaters (HVAC units), found by their
+# channels rather than by their component ids or drivers. Clusters
+# (heatCluster0, ...) repeat their members' values and are left out. A unit is:
+# - a room unit: a room temperature together with a setpoint or an on/off switch
+#   (the OpenEMS Heat nature plus the controls, as Heat.Tuya has them);
+# - a central heating heat pump: a flow, hot water or brine temperature, named
+#   as in HEATING_TEMPERATURE_PATTERN (for drivers to come);
+# - an SG Ready heat pump: the relays of an SG Ready controller, without any
+#   readings (Controller.Io.HeatPump.SgReady, Controller.SolarCube.HeatPump);
+# - a water heater (see WATER_HEATER_SIGNATURES).
+# A controller that follows the hems heating advice for room units has the
+# advice level and the on/off it decided.
 HVAC_DEVICE_CHANNELS: tuple[str, ...] = (
     "Temperature",
     "TargetTemperature",
@@ -119,26 +126,136 @@ HVAC_DEVICE_CHANNELS: tuple[str, ...] = (
     "ActivePower",
     "CommunicationFailed",
     "ModbusCommunicationFailed",
+    # SG Ready: the Solar Cube controller's state, and the time counters of the
+    # OpenEMS controller (whose state is its Status channel).
+    "SgReadyState",
+    "AdviceLevel",
+    "NoAdvice",
+    "RegularStateTime",
+    "RecommendationStateTime",
+    "ForceOnStateTime",
+    "LockStateTime",
+    # Water heaters: a heating rod with its own tank thermometer (Heat.Askoma,
+    # Heat.MyPv.AcThor9s: the Heat nature with ManagedHeatElement), the relay
+    # heating element (Controller.Io.HeatingElement: Level, Status, the phases'
+    # powers) and the Solar Cube water heater controller (HeaterOn).
+    "TemperatureSetpoint",
+    "TemperatureLimitReached",
+    "Heater123CurrentFlow",
+    "TargetActivePower",
+    "TargetGridActivePower",
+    "ControlNotAllowed",
+    "Level",
+    "Level1CumulatedTime",
+    "Phase1AvgPower",
+    "Phase2AvgPower",
+    "Phase3AvgPower",
+    "HeaterOn",
 )
 HVAC_CONTROLLER_CHANNELS: tuple[str, ...] = (
     "AdviceLevel",
     "TargetOnOff",
     "ComfortActive",
     "NoAdvice",
+    "ComfortTemperature",
+)
+SG_READY_TIME_CHANNELS = frozenset(
+    {"RegularStateTime", "RecommendationStateTime", "ForceOnStateTime", "LockStateTime"}
+)
+MANAGED_HEAT_ELEMENT_CHANNELS = frozenset(
+    {"TargetActivePower", "TargetGridActivePower", "ControlNotAllowed"}
+)
+HEATING_ELEMENT_PHASE_POWERS: tuple[str, ...] = (
+    "Phase1AvgPower",
+    "Phase2AvgPower",
+    "Phase3AvgPower",
+)
+# The temperatures of a central heating heat pump, by the words in their
+# channel names: FlowTemperature, SupplyTemperature, ReturnTemperature,
+# DhwTemperature, HotWaterTemperature, OutdoorTemperature, BrineInTemperature,
+# SourceOutletTemperature and the like (all in tenths of a degree, as OpenEMS
+# temperatures are).
+HEATING_TEMPERATURE_PATTERN = (
+    r"[A-Za-z]*(Flow|Supply|Forward|Return|Dhw|HotWater|Outdoor|Outside|Ambient"
+    r"|Brine|Source)[A-Za-z]*Temperature"
+)
+_HEATING_TEMPERATURE = re.compile(rf"^{HEATING_TEMPERATURE_PATTERN}$")
+# Checked in this order: "SourceFlowTemperature" is the brine, "ReturnFlow..." the return.
+_TEMPERATURE_ROLES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("brine", re.compile(r"Brine|Source")),
+    ("dhw", re.compile(r"Dhw|HotWater")),
+    ("return", re.compile(r"Return")),
+    ("outdoor", re.compile(r"Outdoor|Outside|Ambient")),
+    ("flow", re.compile(r"Flow|Supply|Forward")),
 )
 _HVAC_FIELD_REGEX = (
-    rf"^[^\/]+\/({'|'.join(HVAC_DEVICE_CHANNELS + HVAC_CONTROLLER_CHANNELS)})$"
+    rf"^([^\/]+\/({'|'.join(dict.fromkeys(HVAC_DEVICE_CHANNELS + HVAC_CONTROLLER_CHANNELS))}"
+    rf"|{HEATING_TEMPERATURE_PATTERN})|ctrl[^\/]*\/Status)$"
 )
+
+
+def temperature_role(channel: str) -> str | None:
+    """Return what a central heating temperature channel measures.
+
+    One of flow, return, dhw, outdoor, brine_in, brine_out; None for any other
+    channel. A brine (source) temperature is the outlet when its name says "Out".
+    """
+
+    if not _HEATING_TEMPERATURE.match(channel):
+        return None
+    name = channel.removesuffix("Temperature")
+    for role, pattern in _TEMPERATURE_ROLES:
+        if pattern.search(name):
+            if role == "brine":
+                return "brine_out" if "Out" in name else "brine_in"
+            return role
+    return None
+
+
+def is_sg_ready(channels: Iterable[str]) -> bool:
+    """Whether the channels are those of an SG Ready controller."""
+
+    present = set(channels)
+    return "SgReadyState" in present or (
+        "Status" in present and bool(present & SG_READY_TIME_CHANNELS)
+    )
+
+
+def water_heater_signature(channels: Iterable[str]) -> str | None:
+    """Which kind of electric water heater the channels show, None for none.
+
+    element: a heating rod with its tank thermometer; relay_element: the relay
+    heating element controller; relay: the Solar Cube water heater controller.
+    """
+
+    present = set(channels)
+    if "Temperature" in present and present & MANAGED_HEAT_ELEMENT_CHANNELS:
+        return "element"
+    if "Level" in present and (
+        "Level1CumulatedTime" in present or present & set(HEATING_ELEMENT_PHASE_POWERS)
+    ):
+        return "relay_element"
+    if "HeaterOn" in present:
+        return "relay"
+    return None
 
 
 def is_hvac_device(component: str, channels: Iterable[str]) -> bool:
     """Return whether a component's channels make it an HVAC unit."""
 
     present = set(channels)
+    if "cluster" in component.lower():
+        return False
+    room = "Temperature" in present and bool(present & {"TargetTemperature", "OnOff"})
+    central = any(
+        temperature_role(channel) in ("flow", "dhw", "brine_in", "brine_out")
+        for channel in present
+    )
     return (
-        "cluster" not in component.lower()
-        and "Temperature" in present
-        and bool(present & {"TargetTemperature", "OnOff"})
+        room
+        or central
+        or is_sg_ready(present)
+        or water_heater_signature(present) is not None
     )
 
 
@@ -163,11 +280,7 @@ def parse_hvac_fields(
     controllers: dict[str, dict[str, Any]] = {}
     for component, fields in components.items():
         if component in known or is_hvac_device(component, fields):
-            devices[component] = {
-                channel: value
-                for channel, value in fields.items()
-                if channel in HVAC_DEVICE_CHANNELS
-            }
+            devices[component] = fields
         elif {"AdviceLevel", "TargetOnOff"} <= set(fields):
             controllers[component] = {
                 channel: value

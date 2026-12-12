@@ -87,6 +87,27 @@ PROFILE_GRID_MAX_POWER_FIELD: Final = "grid_max_power_kw"
 PROFILE_EV_IN_GRID_METER_FIELD: Final = "cfg.flex_advice.ev.in_grid_meter"
 PROFILE_EV_DAILY_KWH_FIELD: Final = "cfg.flex_advice.ev.daily_kwh"
 PROFILE_EV_MIN_POWER_FIELD: Final = "cfg.flex_advice.ev.min_power_kw"
+# The kind of heat pump the HVAC panel draws: "auto" takes it from the OpenEMS
+# channels of each unit, then from hems_agent's profile; the others set it.
+CONF_HVAC_HEAT_PUMP_TYPE: Final = "hvac_heat_pump_type"
+HVAC_HEAT_PUMP_TYPE_CHOICES: Final = ("auto", "split", "air_water", "ground_water")
+DEFAULT_HVAC_HEAT_PUMP_TYPE: Final = "auto"
+# The fuel of a boiler OpenEMS does not see: "auto" takes it from hems_agent's
+# profile (heating_system), "none" says there is none.
+CONF_HVAC_HEATING_SYSTEM: Final = "hvac_heating_system"
+HVAC_HEATING_SYSTEM_CHOICES: Final = ("auto", "gas", "coal", "pellet", "oil", "none")
+DEFAULT_HVAC_HEATING_SYSTEM: Final = "auto"
+# Fields of the profile snapshot the HVAC panel uses, by the key the panel
+# knows them under. Any of them may be missing.
+PROFILE_HVAC_FIELDS: Final = {
+    "heat_pump_type": "cfg.flex_advice.profile.heat_pump_type",
+    "heating_system": "cfg.flex_advice.profile.heating_system",
+    "water_heating": "cfg.flex_advice.profile.water_heating",
+    "heating_main": "cfg.flex_advice.profile.heating_main",
+    # The heating controller's comfort temperature [°C], for an OpenEMS without
+    # its ComfortTemperature channel.
+    "comfort_temperature": "cfg.flex_advice.heating.comfort_temperature",
+}
 # What hems_agent's plan works with for the EV (agents bucket, measurement cs).
 HEMS_EV_CHARGE_KWH_FIELD: Final = "cs/flex/ev/charge_kwh"
 
