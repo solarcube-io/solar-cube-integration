@@ -925,7 +925,9 @@ const STYLE = `
   .illu .flow { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 2 6;
     animation: sc-flow 0.8s linear infinite; animation-delay: var(--sc-phase, 0s); }
   .illu .flow.reverse { animation-direction: reverse; }
-  .illu .flow.charge { stroke: var(--sc-ok); }
+  /* Charging: round green dots wider than the cable, one every 8 units (the
+   * distance sc-flow moves them per loop, so the loop does not jump). */
+  .illu .flow.charge { stroke: var(--sc-ok); stroke-width: 3.6; stroke-dasharray: 0.01 7.99; }
   .illu .flow.grid { stroke: var(--sc-grid); stroke-width: 1.8; }
   .illu .flow.grid.hot { stroke: var(--sc-bad); }
   .illu .pulse { animation: sc-pulse 1.6s ease-in-out infinite; animation-delay: var(--sc-phase, 0s); }
