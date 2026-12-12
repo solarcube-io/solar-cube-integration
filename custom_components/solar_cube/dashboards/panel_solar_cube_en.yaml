@@ -15,36 +15,7 @@ views:
               - day
               - week
               - month
-          - type: custom:energy-flow-card-plus
-            entities:
-              battery:
-                entity:
-                  consumption: sensor.ess_discharged_energy
-                  production: sensor.ess_charged_energy
-                state_of_charge_unit: null
-              grid:
-                entity:
-                  consumption: sensor.grid_buy_active_energy_total
-                  production: sensor.grid_sell_active_energy_total
-              solar:
-                entity: sensor.pv_active_energy_total
-                display_zero_state: true
-              home:
-                entity: sensor.consumption_active_energy_total
-                override_state: true
-              fossil_fuel_percentage:
-                show: false
-            clickable_entities: true
-            display_zero_lines: true
-            use_new_flow_rate_model: true
-            energy_date_selection: true
-            wh_decimals: 0
-            kwh_decimals: 2
-            min_flow_rate: 1
-            max_flow_rate: 6
-            max_expected_energy: 16000
-            min_expected_energy: 10
-            wh_kwh_threshold: 1000
+          - type: custom:solar-cube-energy-sankey-card
             title: Energy Flow
           - type: entities
             entities:

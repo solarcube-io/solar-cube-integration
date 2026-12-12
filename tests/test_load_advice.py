@@ -22,6 +22,7 @@ from custom_components.solar_cube.load_advice import (
     current_slot,
     decode_reasons,
     is_recommended,
+    level_since,
     next_change,
     slot_level,
     upcoming,
@@ -115,7 +116,7 @@ class TestApi:
 
         flux = query.await_args.args[0]
         assert 'from(bucket: "my-agents")' in flux
-        assert "range(start: -30m, stop: 32h)" in flux
+        assert "range(start: -12h, stop: 32h)" in flux
         for field in ADVICE_FIELDS:
             assert f'"{field}"' in flux
 
@@ -156,8 +157,10 @@ class TestHelpers:
             (1 | 2, ["pv_surplus", "cheap"]),
             (4 | 8 | 16, ["grid_limit", "peak_price", "battery_would_cover"]),
             (32 | 64 | 128, ["no_heating_demand", "comfort", "fallback_prices"]),
+            (256 | 512 | 1024 | 2048, ["battery_export", "planned", "battery_grid_charge", "min_off_time"]),
+            (512 | 4096, ["planned", "fast_charging"]),
             # An unknown bit from a newer hems_agent is left out.
-            (256 | 1, ["pv_surplus"]),
+            (8192 | 1, ["pv_surplus"]),
             (None, []),
         ],
     )
@@ -192,6 +195,23 @@ class TestHelpers:
     def test_no_next_change(self) -> None:
         assert next_change(PLAN, T0 + timedelta(minutes=65), slot_level) is None
         assert next_change(PLAN, T0 + timedelta(hours=3), slot_level) is None
+
+    @pytest.mark.parametrize(
+        ("minutes", "expected"),
+        [
+            (5, T0),  # 10:00 level 3, the slot before (09:45) is level 0
+            (20, T0),  # 10:15, level 3 since 10:00
+            (35, T0 + timedelta(minutes=30)),  # 10:30 level 2 starts a new level
+            (-10, T0 - timedelta(minutes=15)),  # 09:45 level 0, the first slot
+            (200, None),  # no slot in progress
+        ],
+    )
+    def test_level_since(self, minutes, expected) -> None:
+        assert level_since(PLAN, T0 + timedelta(minutes=minutes)) == expected
+
+    def test_level_since_stops_at_a_gap(self) -> None:
+        plan = [slot(0, 3), slot(30, 3)]
+        assert level_since(plan, T0 + timedelta(minutes=35)) == T0 + timedelta(minutes=30)
 
     def test_upcoming_is_run_length_encoded_from_the_slot_in_progress(self) -> None:
         runs = upcoming(PLAN, T0 + timedelta(minutes=5))
@@ -263,6 +283,8 @@ class TestEntities:
             "next_change": "2026-12-01T10:30:00+00:00",
             "next_level": 2,
             "upcoming": upcoming(PLAN, dt_util.now()),
+            "level_since": "2026-12-01T10:00:00+00:00",
+            "solar_cube_key": "ev_charge_advice",
         }
         assert cost.native_value == 0.1234
         assert recommended.is_on is True
@@ -347,6 +369,13 @@ class TestSetup:
             api.async_get_optimal_actions = AsyncMock(return_value=[])
             api.async_get_load_advice = (
                 advice if isinstance(advice, AsyncMock) else AsyncMock(return_value=advice)
+            )
+            api.async_get_charging_sessions = AsyncMock(return_value={})
+            api.async_get_ev_chargers = AsyncMock(
+                return_value={"chargers": {}, "controllers": {}}
+            )
+            api.async_get_hvac_devices = AsyncMock(
+                return_value={"devices": {}, "controllers": {}}
             )
             api.close = MagicMock()
             entry = MockConfigEntry(

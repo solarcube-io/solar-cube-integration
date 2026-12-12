@@ -17,7 +17,9 @@ Each definition describes one scalar value read from InfluxDB:
 ``range_start``  Flux range start for the lookup window (default ``-5m``)
 ``division``     raw value is divided by this before display
 ``unit``         native unit; the literal ``"currency"`` resolves to the Home
-                 Assistant configured currency at entity-creation time
+                 Assistant configured currency at entity-creation time, and
+                 ``"currency/kWh"`` to that per kWh (e.g. PLN/kWh), the unit the
+                 Energy dashboard needs for an energy price
 """
 from __future__ import annotations
 
@@ -62,6 +64,33 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "name": "Consumption Active Power",
         "measurement": "data",
         "field": "_sum/ConsumptionActivePower",
+        "unit": "W",
+        "device_class": "power",
+        "state_class": "measurement",
+    },
+    {
+        "key": "grid_active_power_l1",
+        "name": "Grid Active Power L1",
+        "measurement": "data",
+        "field": "_sum/GridActivePowerL1",
+        "unit": "W",
+        "device_class": "power",
+        "state_class": "measurement",
+    },
+    {
+        "key": "grid_active_power_l2",
+        "name": "Grid Active Power L2",
+        "measurement": "data",
+        "field": "_sum/GridActivePowerL2",
+        "unit": "W",
+        "device_class": "power",
+        "state_class": "measurement",
+    },
+    {
+        "key": "grid_active_power_l3",
+        "name": "Grid Active Power L3",
+        "measurement": "data",
+        "field": "_sum/GridActivePowerL3",
         "unit": "W",
         "device_class": "power",
         "state_class": "measurement",
@@ -164,7 +193,7 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "name": "Buy Energy Price",
         "measurement": "cs",
         "field": "cs/prices/buy_total_price_per_kwh",
-        "unit": "per kWh",
+        "unit": "currency/kWh",
         "source": "agents",
         "range_start": "-60m",
     },
@@ -173,7 +202,7 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "name": "Sell Energy Price",
         "measurement": "cs",
         "field": "cs/prices/sell_price_per_kwh",
-        "unit": "per kWh",
+        "unit": "currency/kWh",
         "source": "agents",
         "range_start": "-60m",
     },
@@ -201,7 +230,10 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "field": "cs/prices/total_savings",
         "unit": "currency",
         "device_class": "monetary",
-        "state_class": "total_increasing",
+        # Home Assistant allows only "total" for a monetary sensor; the
+        # counter guard still holds its falls.
+        "state_class": "total",
+        "lifetime_counter": True,
         "source": "agents",
         "range_start": "-1h",
     },

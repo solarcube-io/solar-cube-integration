@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Konfiguracja Solar Cube",
-        "description": "Połącz Home Assistant z Solar Cube HEMS przez InfluxDB 2.x.",
+        "description": "Połącz Home Assistant z Solar Cube HEMS przez InfluxDB 2.x. Home Assistant tylko odczytuje dane, więc wystarczy token tylko do odczytu. Zostaw pole tokenu puste, aby użyć tokenu z configuration.yaml (influxdb_read_only_token, a bez niego influxdb_token).",
         "data": {
           "name": "Nazwa",
           "url": "Adres URL InfluxDB",
@@ -14,7 +14,9 @@
           "import_dashboards": "Importuj dashboardy",
           "language": "Język dashboardów",
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
-          "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)"
+          "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
+          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
+          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)"
         }
       },
       "reauth_confirm": {
@@ -53,7 +55,14 @@
           "language": "Język dashboardów",
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
-          "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)"
+          "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)",
+          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
+          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)",
+          "ev_phase_limit_a": "Panele EV i HVAC: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)",
+          "ev_chargers_in_grid_meter": "Panel EV: ładowarki są objęte licznikiem przyłącza",
+          "ev_charge_energy_kwh": "Panel EV: energia jednego ładowania auta w kWh (0 = z planu Solar Cube)",
+          "hvac_heat_pump_type": "Panel HVAC: typ pompy ciepła",
+          "hvac_heating_system": "Panel HVAC: paliwo kotła z OpenEMS"
         }
       }
     },
@@ -89,6 +98,114 @@
             "name": "Nadchodzące poziomy"
           }
         }
+      },
+      "ev_status": {
+        "state": {
+          "starting": "Uruchamianie",
+          "no_vehicle": "Brak pojazdu",
+          "ready": "Pojazd podłączony",
+          "charging": "Ładowanie",
+          "error": "Błąd",
+          "rejected": "Ładowanie odrzucone",
+          "limit_reached": "Ładowanie zakończone"
+        }
+      },
+      "ev_charge_mode": {
+        "state": {
+          "manual": "Ręczny",
+          "auto": "Automatyczny",
+          "scheduled": "Harmonogram"
+        }
+      },
+      "ev_smart_charging": {
+        "state": {
+          "not_managed": "Bez sterowania",
+          "no_advice": "Brak planu",
+          "certainly_not": "Wstrzymane",
+          "rather_not": "Minimalna moc",
+          "rather_yes": "Ładowanie",
+          "certainly_yes": "Pełna moc"
+        }
+      },
+      "hvac_state": {
+        "state": {
+          "off": "Wyłączone",
+          "heating": "Grzanie",
+          "cooling": "Chłodzenie",
+          "auto": "Automatycznie",
+          "drying": "Osuszanie",
+          "fan": "Wentylacja",
+          "on": "Włączone",
+          "standby": "Czuwanie",
+          "target_reached": "Temperatura osiągnięta",
+          "no_connection": "Brak połączenia"
+        }
+      },
+      "hvac_mode": {
+        "state": {
+          "cool": "Chłodzenie",
+          "heat": "Grzanie",
+          "auto": "Automatyczny",
+          "dry": "Osuszanie",
+          "fan_only": "Wentylacja"
+        }
+      },
+      "hvac_fan_speed": {
+        "state": {
+          "auto": "Automatyczny",
+          "low": "Niski",
+          "mid": "Średni",
+          "high": "Wysoki"
+        }
+      },
+      "hvac_smart_heating": {
+        "state": {
+          "not_managed": "Bez sterowania",
+          "no_advice": "Brak planu",
+          "certainly_not": "Blokada",
+          "rather_not": "Normalnie",
+          "rather_yes": "Zalecane",
+          "certainly_yes": "Wymuszone",
+          "comfort": "Komfort (za zimno w pokoju)"
+        }
+      },
+      "hvac_sg_ready": {
+        "state": {
+          "lock": "Blokada",
+          "normal": "Normalnie",
+          "recommended": "Zalecane",
+          "forced": "Wymuszone"
+        }
+      },
+      "hvac_heat_pump_type": {
+        "state": {
+          "split": "Split (powietrze-powietrze)",
+          "air_water": "Powietrze-woda",
+          "ground_water": "Grunt-woda",
+          "generic": "Pompa ciepła"
+        }
+      },
+      "hvac_water_heater_type": {
+        "state": {
+          "electric": "Grzałka elektryczna",
+          "heat_pump": "Pompa ciepła"
+        }
+      },
+      "hvac_fuel": {
+        "state": {
+          "gas": "Gaz",
+          "coal": "Węgiel",
+          "pellet": "Pellet",
+          "oil": "Olej opałowy",
+          "furnace": "Paliwo stałe lub płynne",
+          "other": "Inne paliwo"
+        }
+      },
+      "hvac_heating_role": {
+        "state": {
+          "main": "Główne źródło ciepła",
+          "backup": "Rezerwowe źródło ciepła"
+        }
       }
     }
   },
@@ -107,6 +224,33 @@
     "dashboards_outdated": {
       "title": "Dashboardy Solar Cube są nieaktualne",
       "description": "Ta aktualizacja zawiera nowszą wersję: {dashboards}, ale Twoja kopia została zmodyfikowana, więc pozostała nietknięta.\n\nAby przyjąć nową wersję i odrzucić swoje zmiany, przejdź do Ustawienia → Urządzenia i usługi → Solar Cube → Konfiguruj i zaznacz **Ponownie zastosuj dołączone dashboardy**."
+    }
+  },
+  "selector": {
+    "ev_chargers_in_grid_meter": {
+      "options": {
+        "auto": "Automatycznie (z profilu Solar Cube)",
+        "yes": "Tak",
+        "no": "Nie, licznik nie mierzy ładowarek"
+      }
+    },
+    "hvac_heat_pump_type": {
+      "options": {
+        "auto": "Automatycznie (z OpenEMS i profilu Solar Cube)",
+        "split": "Split (powietrze-powietrze)",
+        "air_water": "Powietrze-woda",
+        "ground_water": "Grunt-woda"
+      }
+    },
+    "hvac_heating_system": {
+      "options": {
+        "auto": "Automatycznie (z profilu Solar Cube)",
+        "gas": "Gaz",
+        "coal": "Węgiel",
+        "pellet": "Pellet",
+        "oil": "Olej opałowy",
+        "none": "Nie podano"
+      }
     }
   }
 }

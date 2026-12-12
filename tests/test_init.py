@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
@@ -441,3 +441,34 @@ class TestFrontendCardsOutdated:
         for name in solar_cube.FRONTEND_INSTALLER_FILES:
             assert (solar_cube.TOOLS_DIR / name).is_file()
         assert len(solar_cube._frontend_deps_revision()) == 16
+
+
+class TestFrontendRegistration:
+    async def test_the_cards_are_served_once_with_the_version(self, hass) -> None:
+        from custom_components.solar_cube.const import (
+            DATA_FRONTEND_REGISTERED,
+            FRONTEND_CARDS,
+            FRONTEND_DIR,
+        )
+
+        hass.data.pop(DATA_FRONTEND_REGISTERED, None)
+        hass.http = MagicMock()
+        hass.http.async_register_static_paths = AsyncMock()
+        integration = MagicMock(version="9.9.9")
+        with (
+            patch.object(solar_cube, "async_get_integration", AsyncMock(return_value=integration)),
+            patch.object(solar_cube, "add_extra_js_url") as add_js,
+        ):
+            await solar_cube._async_register_frontend(hass)
+            await solar_cube._async_register_frontend(hass)
+
+        hass.http.async_register_static_paths.assert_awaited_once()
+        (config,) = hass.http.async_register_static_paths.await_args.args[0]
+        assert config.path == str(FRONTEND_DIR)
+        assert add_js.call_count == len(FRONTEND_CARDS)
+        urls = [call.args[1] for call in add_js.call_args_list]
+        assert any(url.endswith("solar-cube-ev-card.js?v=9.9.9") for url in urls)
+        assert any(url.endswith("solar-cube-hvac-card.js?v=9.9.9") for url in urls)
+        for card in FRONTEND_CARDS:
+            assert (FRONTEND_DIR / card).is_file()
+

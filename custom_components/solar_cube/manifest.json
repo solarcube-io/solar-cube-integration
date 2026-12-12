@@ -8,6 +8,7 @@
   "config_flow": true,
   "dependencies": [
     "frontend",
+    "http",
     "repairs"
   ],
   "documentation": "https://portal.solarcube.io/help",
@@ -17,5 +18,5 @@
   "requirements": [
     "influxdb-client>=1.43.0"
   ],
-  "version": "0.4.1"
+  "version": "0.5.0"
 }

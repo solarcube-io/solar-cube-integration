@@ -57,6 +57,9 @@ class FakeStore:
     async def async_save(self, config):
         self.documents[self.url_path] = config
 
+    async def async_delete(self):
+        self.documents.pop(self.url_path, None)
+
 
 @pytest.fixture
 def lovelace(hass, tmp_path):
@@ -85,14 +88,21 @@ def lovelace(hass, tmp_path):
 
     collection.async_create_item = AsyncMock(side_effect=_create)
 
+    async def _delete(item_id):
+        created[:] = [item for item in created if item["id"] != item_id]
+
+    collection.async_delete_item = AsyncMock(side_effect=_delete)
+    remove_panel = MagicMock()
+
     with (
         patch.object(sc, "PACKAGED_DASHBOARDS_DIR", packaged),
         patch("homeassistant.components.lovelace.dashboard.DashboardsCollection",
               return_value=collection),
         patch("homeassistant.components.lovelace.dashboard.LovelaceStorage", FakeStore),
         patch.object(sc, "async_register_built_in_panel", MagicMock()),
+        patch.object(sc, "async_remove_panel", remove_panel),
     ):
-        yield {"dir": packaged, "collection": collection}
+        yield {"dir": packaged, "collection": collection, "remove_panel": remove_panel}
 
 
 def ship(lovelace, config) -> None:
@@ -151,6 +161,24 @@ class TestUpgrade:
         ship(lovelace, SHIPPED_V2)
         assert await seed(hass, entry) is True
         assert FakeStore.documents[first_url()] == SHIPPED_V2
+
+    async def test_an_untouched_dashboard_gets_the_sites_weather_entity(
+        self, hass, lovelace
+    ) -> None:
+        """Seeded before Met.no was added; Met.no then named its forecast after the
+        home location ("Dom"): the next run points the weather card at it."""
+        from homeassistant.helpers import entity_registry as er
+
+        weather_card = {"views": [{"cards": [{"type": "weather-forecast", "entity": "weather.forecast_home"}]}]}
+        ship(lovelace, weather_card)
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_dom")
+
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[first_url()]["views"][0]["cards"][0]["entity"] == "weather.forecast_dom"
+        # Untouched still: the next shipped version reaches it as before.
+        assert await seed(hass, entry) is False
 
     async def test_a_user_edited_dashboard_is_not_overwritten(
         self, hass, lovelace
@@ -366,3 +394,156 @@ class TestAutomations:
         written = yaml.safe_load((tmp_path / "automations.yaml").read_text())
         assert {a["id"] for a in written} == {"mine", "sc1"}
         assert next(a for a in written if a["id"] == "mine")["alias"] == "Mine"
+
+
+class TestShippedAutomationUpdate:
+    """The meteoalert automation added the alert again after every restart; the
+    fixed version replaces the v0.1.0 one on start unless the user edited it."""
+
+    V0_1_0: ClassVar[dict] = {
+        "id": "solar_cube_meteoalert",
+        "alias": "Meteoalert",
+        "description": "Create a new calendar event when a new Meteoalert is issued",
+        "triggers": [
+            {"entity_id": ["binary_sensor.meteoalarm"], "from": None, "to": "on", "trigger": "state"}
+        ],
+        "conditions": [],
+        "actions": [
+            {
+                "target": {"entity_id": "calendar.solar_cube"},
+                "metadata": {},
+                "data": {
+                    "start_date_time": "{{ as_datetime(state_attr('binary_sensor.meteoalarm', 'effective')).strftime('%Y-%m-%d %H:%M:%S') }}",
+                    "end_date_time": "{{ as_datetime(state_attr('binary_sensor.meteoalarm', 'expires')).strftime('%Y-%m-%d %H:%M:%S') }}",
+                    "summary": "{{ state_attr('binary_sensor.meteoalarm', 'instruction') }}",
+                    "description": "{{ state_attr('binary_sensor.meteoalarm', 'description') }}",
+                    "location": "{{ state_attr('binary_sensor.meteoalarm', 'headline') }}",
+                },
+                "action": "calendar.create_event",
+            }
+        ],
+        "mode": "single",
+    }
+
+    @pytest.fixture
+    def config_dir(self, hass, tmp_path):
+        hass.config.config_dir = str(tmp_path)
+        return tmp_path
+
+    def _installed(self, config_dir):
+        return yaml.safe_load((config_dir / "automations.yaml").read_text())
+
+    def test_v0_1_0_fingerprint_is_recognised(self) -> None:
+        assert sc._automation_fingerprint(self.V0_1_0) in sc.PREVIOUS_SHIPPED_AUTOMATIONS[
+            "solar_cube_meteoalert"
+        ]
+
+    async def test_the_old_shipped_version_is_replaced_on_start(self, hass, config_dir) -> None:
+        (config_dir / "automations.yaml").write_text(
+            yaml.safe_dump([{"id": "mine", "alias": "Mine", "action": []}, self.V0_1_0], sort_keys=False)
+        )
+        assert await sc._async_ensure_automations(hass) is True
+
+        installed = self._installed(config_dir)
+        meteo = next(a for a in installed if a["id"] == "solar_cube_meteoalert")
+        actions = [a.get("action") for a in meteo["actions"]]
+        assert "calendar.get_events" in actions
+        assert actions.index("calendar.get_events") < actions.index("calendar.create_event")
+        assert any(a.get("condition") == "template" for a in meteo["actions"])
+        assert next(a for a in installed if a["id"] == "mine")["alias"] == "Mine"
+
+    async def test_an_edited_version_is_left_alone(self, hass, config_dir) -> None:
+        edited = {**self.V0_1_0, "alias": "Meteoalert (mine)"}
+        (config_dir / "automations.yaml").write_text(yaml.safe_dump([edited], sort_keys=False))
+        assert await sc._async_ensure_automations(hass) is False
+        assert self._installed(config_dir) == [edited]
+
+    async def test_the_current_version_is_not_rewritten(self, hass, config_dir) -> None:
+        await sc._async_ensure_automations(hass)
+        before = (config_dir / "automations.yaml").read_text()
+        sc._domain_data(hass).pop(C.DATA_AUTOMATIONS_IMPORTED, None)
+        assert await sc._async_ensure_automations(hass) is False
+        assert (config_dir / "automations.yaml").read_text() == before
+
+
+class TestOptionalDashboards:
+    EV = "solar-cube-ev"
+
+    async def test_off_on_install(self, hass, lovelace) -> None:
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        assert self.EV not in FakeStore.documents
+        assert self.EV not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The default dashboards are there.
+        assert first_url() in FakeStore.documents
+
+    async def test_added_with_the_defaults_when_ticked(self, hass, lovelace) -> None:
+        entry = make_entry(hass, **{C.CONF_DASHBOARD_EV: True})
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[self.EV] == SHIPPED_V1
+        assert first_url() in FakeStore.documents
+        assert self.EV in entry.options[C.OPT_SEEDED_DASHBOARDS]
+
+    async def test_removed_when_unticked(self, hass, lovelace) -> None:
+        entry = make_entry(hass, **{C.CONF_DASHBOARD_EV: True})
+        await seed(hass, entry)
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_EV: False}
+        )
+
+        assert await seed(hass, entry) is True
+        assert self.EV not in FakeStore.documents
+        lovelace["collection"].async_delete_item.assert_awaited_once_with(self.EV)
+        lovelace["remove_panel"].assert_called_once_with(hass, self.EV, warn_if_unknown=False)
+        assert self.EV not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The default dashboards stay.
+        assert first_url() in FakeStore.documents
+
+    async def test_a_users_own_dashboard_at_that_path_is_left_alone(
+        self, hass, lovelace
+    ) -> None:
+        await lovelace["collection"].async_create_item({"url_path": self.EV, "title": "Mine"})
+        FakeStore.documents[self.EV] = USER_EDITED
+        entry = make_entry(hass)
+
+        await seed(hass, entry)
+        assert FakeStore.documents[self.EV] == USER_EDITED
+        lovelace["collection"].async_delete_item.assert_not_awaited()
+
+    def test_every_language_ships_the_ev_dashboard(self) -> None:
+        for specs in C.DASHBOARD_SPECS.values():
+            ev = [spec for spec in specs if spec.get("option") == C.CONF_DASHBOARD_EV]
+            assert len(ev) == 1
+            assert ev[0]["title"] == "Solar Cube EV"
+            assert (C.PACKAGED_DASHBOARDS_DIR / ev[0]["filename"]).is_file()
+
+    def test_every_language_ships_the_hvac_dashboard(self) -> None:
+        for specs in C.DASHBOARD_SPECS.values():
+            hvac = [spec for spec in specs if spec.get("option") == C.CONF_DASHBOARD_HVAC]
+            assert len(hvac) == 1
+            assert hvac[0]["title"] == "Solar Cube HVAC"
+            assert hvac[0]["url_path"] == "solar-cube-hvac"
+            assert (C.PACKAGED_DASHBOARDS_DIR / hvac[0]["filename"]).is_file()
+
+    async def test_the_hvac_panel_comes_and_goes_on_its_own(self, hass, lovelace) -> None:
+        hvac = "solar-cube-hvac"
+        entry = make_entry(hass)
+        await seed(hass, entry)
+        assert hvac not in FakeStore.documents
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_HVAC: True}
+        )
+        assert await seed(hass, entry) is True
+        assert FakeStore.documents[hvac] == SHIPPED_V1
+        assert hvac in entry.options[C.OPT_SEEDED_DASHBOARDS]
+        # The EV panel has its own option.
+        assert self.EV not in FakeStore.documents
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, C.CONF_DASHBOARD_HVAC: False}
+        )
+        assert await seed(hass, entry) is True
+        assert hvac not in FakeStore.documents
+        assert hvac not in entry.options[C.OPT_SEEDED_DASHBOARDS]
+

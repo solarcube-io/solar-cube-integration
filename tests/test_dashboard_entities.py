@@ -58,6 +58,13 @@ async def created_entity_ids(hass) -> set[str]:
         api.async_get_forecast = AsyncMock(return_value=[])
         api.async_get_optimal_actions = AsyncMock(return_value=[])
         api.async_get_load_advice = AsyncMock(return_value={})
+        api.async_get_charging_sessions = AsyncMock(return_value={})
+        api.async_get_ev_chargers = AsyncMock(
+            return_value={"chargers": {}, "controllers": {}}
+        )
+        api.async_get_hvac_devices = AsyncMock(
+            return_value={"devices": {}, "controllers": {}}
+        )
         api.close = MagicMock()
         entry = MockConfigEntry(
             domain=C.DOMAIN, unique_id=C.DOMAIN, title="Solar Cube", data=ENTRY_DATA

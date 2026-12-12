@@ -99,6 +99,18 @@ class TestKwhTotalSensor:
         )
         assert sensor.native_value == 12.345
 
+    def test_carries_its_key_for_the_energy_flow_card(self) -> None:
+        """2026-12-12: the card found no totals, as only the value sensors had it."""
+        sensor = SolarCubeKwhTotalSensor(
+            StubCoordinator({"pv_active_energy": 1.0}),
+            make_entry(),
+            key="pv_active_energy_total",
+            name="PV Active Energy Total",
+            source_key="pv_active_energy",
+        )
+        assert sensor.extra_state_attributes == {"solar_cube_key": "pv_active_energy_total"}
+        assert "solar_cube_key" in sensor._unrecorded_attributes
+
     def test_zero_is_a_valid_reading_not_unknown(self) -> None:
         """A freshly commissioned meter legitimately reads 0; reporting unknown
         would punch a gap into long-term statistics."""

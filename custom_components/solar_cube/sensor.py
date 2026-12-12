@@ -1,17 +1,64 @@
 """Sensor platform for Solar Cube."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from .api import HEATING_ELEMENT_PHASE_POWERS, is_sg_ready
 from .const import DATA_ENTRIES, DEFAULT_CURRENCY, DEFAULT_NAME, DOMAIN
 from .coordinator import (
+    EV_ENERGY_TOTAL_KEY,
     LAST_UPDATE_KEY,
     SolarCubeDataCoordinator,
+    SolarCubeEvCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeHvacCoordinator,
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
+)
+from .ev import (
+    ATTR_ROLE,
+    CHARGE_MODES,
+    PHASES,
+    SMART_CHARGING_STATES,
+    STATUSES,
+    SolarCubeEvChargerEntity,
+    async_add_ev_entities,
+    charge_mode,
+    charger_current,
+    charger_status,
+    phase_currents,
+    smart_charging,
+    wh_to_kwh,
+)
+from .hvac import (
+    FAN_SPEEDS,
+    MODES,
+    SG_READY_STATES,
+    SMART_HEATING_STATES,
+    STATES,
+    SolarCubeHvacEntity,
+    async_add_hvac_entities,
+    boiler_temperature,
+    comfort_temperature,
+    deci_celsius,
+    fan_speed,
+    heating_level,
+    hvac_mode,
+    hvac_state,
+    sg_ready_state,
+    smart_heating,
+    target_temperature,
+    unit_power,
+)
+from .hvac_model import (
+    FUELS,
+    HEAT_PUMP_TYPES,
+    ROLES,
+    WATER_HEATER_TYPES,
+    temperature_roles,
 )
 from .load_advice import (
     LEVELS,
@@ -20,6 +67,7 @@ from .load_advice import (
     async_add_load_advice_entities,
     current_slot,
     decode_reasons,
+    level_since,
     next_change,
     slot_level,
     upcoming,
@@ -33,14 +81,23 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import (
+    UnitOfElectricCurrent,
+    UnitOfEnergy,
+    UnitOfPower,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.typing import DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+
+# Attribute with the sensor's key, which cards find it by (see the EV card).
+ATTR_KEY = "solar_cube_key"
 
 # Horizons exposed as "point" sensors, in hours.
 FORECAST_HORIZONS: tuple[int, ...] = (1, 6)
@@ -167,6 +224,8 @@ async def async_setup_entry(
     forecast_coordinator: SolarCubeForecastCoordinator = data["forecast_coordinator"]
     optimal_coordinator: SolarCubeOptimalActionsCoordinator = data["optimal_coordinator"]
     advice_coordinator: SolarCubeLoadAdviceCoordinator = data["advice_coordinator"]
+    ev_coordinator: SolarCubeEvCoordinator = data["ev_coordinator"]
+    hvac_coordinator: SolarCubeHvacCoordinator = data["hvac_coordinator"]
 
     sensors: list[SensorEntity] = []
 
@@ -175,6 +234,8 @@ async def async_setup_entry(
         device_class = definition.get("device_class")
         if unit == "currency":
             unit = hass_currency
+        elif unit == "currency/kWh":
+            unit = f"{hass_currency}/kWh"
         description = SensorEntityDescription(
             key=definition["key"],
             name=definition["name"],
@@ -266,6 +327,35 @@ async def async_setup_entry(
         ),
     )
 
+    # EV chargers: only for the chargers the live data has.
+    prefix = _unique_id_prefix(entry)
+    async_add_ev_entities(
+        entry,
+        ev_coordinator,
+        async_add_entities,
+        lambda charger: (
+            SolarCubeEvSensor(ev_coordinator, entry, prefix, charger, description)
+            for description in EV_SENSORS
+        ),
+        lambda: (
+            SolarCubeEvPhaseLimitSensor(ev_coordinator, entry),
+            SolarCubeEvEnergyTotalSensor(ev_coordinator, entry),
+        ),
+    )
+
+    # Heat pumps and air conditioners: only for the units the live data has, and
+    # per unit only the values it reports.
+    async_add_hvac_entities(
+        entry,
+        hvac_coordinator,
+        async_add_entities,
+        HVAC_SENSORS,
+        lambda device, description: SolarCubeHvacSensor(
+            hvac_coordinator, entry, prefix, device, description
+        ),
+        lambda: (SolarCubeGridPhaseLimitSensor(hvac_coordinator, entry),),
+    )
+
 
 class SolarCubeEntity(CoordinatorEntity[Any], SensorEntity):
     """Common base: device grouping, stable unique_id, no polling.
@@ -311,10 +401,16 @@ class SolarCubeValueSensor(SolarCubeEntity):
         )
         return _round_float(value)
 
+    # Lets cards find the sensor whatever its entity id was renamed to.
+    _unrecorded_attributes = frozenset({ATTR_KEY})
+
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
-        return {"last_refresh": data.get(LAST_UPDATE_KEY)}
+        return {
+            "last_refresh": data.get(LAST_UPDATE_KEY),
+            ATTR_KEY: self.entity_description.key,
+        }
 
 
 class SolarCubeForecastSensor(SolarCubeEntity):
@@ -404,7 +500,7 @@ class SolarCubeLoadAdviceSensor(SolarCubeLoadAdviceEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_translation_key = "load_advice"
     # Rewritten every quarter hour as the window moves on.
-    _unrecorded_attributes = frozenset({"upcoming"})
+    _unrecorded_attributes = frozenset({"upcoming", ATTR_KEY})
 
     def __init__(
         self,
@@ -431,12 +527,15 @@ class SolarCubeLoadAdviceSensor(SolarCubeLoadAdviceEntity, SensorEntity):
         now = dt_util.now()
         slot = current_slot(self._slots, now) or {}
         change = next_change(self._slots, now, slot_level)
+        since = level_since(self._slots, now)
         return {
             "level": slot_level(slot),
             "reasons": decode_reasons(slot.get("reason")),
             "next_change": change["start"].isoformat() if change else None,
             "next_level": slot_level(change),
             "upcoming": upcoming(self._slots, now),
+            "level_since": since.isoformat() if since else None,
+            ATTR_KEY: f"{self._load}_advice",
         }
 
 
@@ -477,6 +576,7 @@ class SolarCubeKwhTotalSensor(SolarCubeEntity):
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _unrecorded_attributes = frozenset({ATTR_KEY})
 
     def __init__(
         self,
@@ -490,6 +590,8 @@ class SolarCubeKwhTotalSensor(SolarCubeEntity):
         super().__init__(coordinator, entry, key)
         self._attr_name = name
         self._source_key = source_key
+        # The energy flow card finds the totals by it, whatever their entity ids
+        self._attr_extra_state_attributes = {ATTR_KEY: key}
 
     @property
     def native_value(self) -> float | None:
@@ -516,7 +618,7 @@ class SolarCubePeriodMeterSensor(
     """
 
     _attr_should_poll = False
-    _unrecorded_attributes = frozenset({"_baseline", "_last_total", "_carried"})
+    _unrecorded_attributes = frozenset({"_baseline", "_last_total", "_carried", ATTR_KEY})
 
     def __init__(
         self,
@@ -538,6 +640,7 @@ class SolarCubePeriodMeterSensor(
         self._source_key = source_key
         self._source_unit = source_unit
         self._period = period
+        self._key = key
 
         self._baseline: float | None = None
         self._last_total: float | None = None
@@ -651,6 +754,7 @@ class SolarCubePeriodMeterSensor(
         self._value = round(max(self._convert(delta), 0.0), 5)
         self._attr_last_reset = period_start
         self._attr_extra_state_attributes = {
+            ATTR_KEY: self._key,
             "_period_key": self._period_key,
             "_baseline": self._baseline,
             "_last_total": self._last_total,
@@ -684,3 +788,523 @@ def _as_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SolarCubeEvSensorDescription(SensorEntityDescription):
+    """One sensor of each EV charger: its value from the charger's fields and
+    those of its Solar Cube controller (None if it has none)."""
+
+    value: Callable[[dict[str, Any], dict[str, Any] | None], Any]
+    attributes: Callable[[dict[str, Any], dict[str, Any] | None], dict[str, Any]] | None = None
+
+
+def _ev_number(fields: dict[str, Any], channel: str) -> float | None:
+    value = fields.get(channel)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return _round_float(float(value))
+
+
+def _ev_phase_attributes(fields: dict[str, Any], _controller: Any) -> dict[str, Any]:
+    currents = phase_currents(fields)
+    return {
+        **{f"current_{phase.lower()}": currents[phase] for phase in PHASES},
+        **{f"power_{phase.lower()}": _ev_number(fields, f"ActivePower{phase}") for phase in PHASES},
+        "phases": _ev_number(fields, "Phases"),
+    }
+
+
+EV_SENSORS: tuple[SolarCubeEvSensorDescription, ...] = (
+    SolarCubeEvSensorDescription(
+        key="power",
+        name="Power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value=lambda fields, _: _ev_number(fields, "ActivePower"),
+        attributes=_ev_phase_attributes,
+    ),
+    SolarCubeEvSensorDescription(
+        key="current",
+        name="Current",
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        value=lambda fields, _: charger_current(fields),
+    ),
+    SolarCubeEvSensorDescription(
+        key="status",
+        name="Status",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(STATUSES.values()),
+        translation_key="ev_status",
+        value=lambda fields, _: charger_status(fields),
+    ),
+    # The two energies have no state class: the session counter starts again
+    # with every session and the lifetime counter is not guarded against the
+    # dips of an OpenEMS restart, so neither belongs in long-term statistics.
+    SolarCubeEvSensorDescription(
+        key="session_energy",
+        name="Session Energy",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        value=lambda fields, _: wh_to_kwh(fields.get("EnergySession")),
+    ),
+    SolarCubeEvSensorDescription(
+        key="total_energy",
+        name="Total Energy",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        value=lambda fields, _: wh_to_kwh(fields.get("ActiveProductionEnergy")),
+    ),
+    SolarCubeEvSensorDescription(
+        key="charge_power_limit",
+        name="Charge Power Limit",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        value=lambda fields, _: _ev_number(fields, "SetChargePowerLimit"),
+    ),
+    SolarCubeEvSensorDescription(
+        key="charge_mode",
+        name="Charge Mode",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(CHARGE_MODES.values()),
+        translation_key="ev_charge_mode",
+        value=lambda fields, _: charge_mode(fields),
+    ),
+    SolarCubeEvSensorDescription(
+        key="smart_charging",
+        name="Smart Charging",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SMART_CHARGING_STATES),
+        translation_key="ev_smart_charging",
+        value=lambda _, controller: smart_charging(controller),
+        attributes=lambda _, controller: {
+            "charge_power_target": _ev_number(controller or {}, "ChargePowerTarget"),
+        },
+    ),
+)
+
+
+# The charging session the power sensor also describes (EV panel): when the
+# charger last started charging, the energy since and when the charge should end.
+SESSION_ATTRIBUTES = ("charging_since", "charged_kwh", "estimated_end")
+
+
+class SolarCubeEvSensor(SolarCubeEvChargerEntity, SensorEntity):
+    """One value of one EV charger."""
+
+    entity_description: SolarCubeEvSensorDescription
+    _unrecorded_attributes = SolarCubeEvChargerEntity._unrecorded_attributes | frozenset(
+        SESSION_ATTRIBUTES
+    )
+
+    def __init__(
+        self,
+        coordinator: SolarCubeEvCoordinator,
+        entry: ConfigEntry,
+        unique_id_prefix: str,
+        charger: str,
+        description: SolarCubeEvSensorDescription,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            entry=entry,
+            unique_id_prefix=unique_id_prefix,
+            charger=charger,
+            role=description.key,
+            name=description.name,
+        )
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        fields = self._fields
+        if fields is None:
+            return None
+        return self.entity_description.value(fields, self._controller)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attributes = self._discovery_attributes()
+        fields = self._fields
+        if fields is not None and self.entity_description.attributes is not None:
+            attributes.update(self.entity_description.attributes(fields, self._controller))
+        if self.entity_description.key == "power":
+            session = ((self.coordinator.data or {}).get("sessions") or {}).get(self._charger)
+            since = (session or {}).get("since")
+            end = (session or {}).get("estimated_end")
+            attributes.update(
+                {
+                    "charging_since": since.isoformat() if since else None,
+                    "charged_kwh": (session or {}).get("charged_kwh"),
+                    "estimated_end": end.isoformat() if end else None,
+                }
+            )
+        return attributes
+
+
+class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
+    """The current per phase the EV panel scales the grid phases to.
+
+    The configured limit, or the profile's grid connection power over three
+    phases at 230 V. Added with the first charger. Its attribute
+    chargers_in_grid_meter tells the panel whether the grid meter measures the
+    chargers or the panel has to add their power to the grid connection.
+    """
+
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _unrecorded_attributes = frozenset({ATTR_KEY, ATTR_ROLE})
+
+    def __init__(self, coordinator: SolarCubeEvCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "ev_phase_limit")
+        self._attr_name = f"{entry.title} EV Phase Limit"
+
+    @property
+    def native_value(self) -> float | None:
+        return (self.coordinator.data or {}).get("phase_limit_a")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            ATTR_KEY: "ev_phase_limit",
+            ATTR_ROLE: "phase_limit",
+            "chargers_in_grid_meter": (self.coordinator.data or {}).get(
+                "chargers_in_grid_meter", True
+            ),
+            "charge_energy_kwh": (self.coordinator.data or {}).get("charge_energy_kwh"),
+        }
+
+
+
+class SolarCubeEvEnergyTotalSensor(SolarCubeEntity):
+    """The energy of all EV chargers together, a lifetime counter with long-term
+    statistics: the energy flow card shows the chargers' energy of any period from
+    it. Without the falls of a charger missing for a while (counter guard of the EV
+    coordinator). Added with the first charger; its statistics start then."""
+
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _unrecorded_attributes = frozenset({ATTR_KEY})
+
+    def __init__(self, coordinator: SolarCubeEvCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, EV_ENERGY_TOTAL_KEY)
+        self._attr_name = f"{entry.title} EV Energy Total"
+
+    @property
+    def native_value(self) -> float | None:
+        try:
+            value = float((self.coordinator.data or {}).get(EV_ENERGY_TOTAL_KEY))
+        except (TypeError, ValueError):
+            return None
+        return round(value / 1000.0, 5) if value >= 0 else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {ATTR_KEY: EV_ENERGY_TOTAL_KEY}
+
+
+@dataclass(frozen=True, kw_only=True)
+class SolarCubeHvacSensorDescription(SensorEntityDescription):
+    """One sensor of each HVAC unit that has what it shows (``present``): its
+    value from the unit's fields, its Solar Cube controller (None without one)
+    and what the unit is (hvac_model.build_units)."""
+
+    value: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], Any]
+    present: Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], bool]
+    attributes: (
+        Callable[[dict[str, Any], dict[str, Any] | None, dict[str, Any]], dict[str, Any]] | None
+    ) = None
+
+
+def _kind(*kinds: str) -> Callable[..., bool]:
+    """Present for these kinds of unit."""
+
+    def present(_fields: Any, _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") in kinds
+
+    return present
+
+
+def _has(*channels: str, kinds: tuple[str, ...] = ("heat_pump", "water_heater")) -> Callable[..., bool]:
+    def present(fields: dict[str, Any], _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") in kinds and any(channel in fields for channel in channels)
+
+    return present
+
+
+def _has_temperature(role: str, kinds: tuple[str, ...] = ("heat_pump",)) -> Callable[..., bool]:
+    def present(fields: dict[str, Any], _controller: Any, info: dict[str, Any]) -> bool:
+        return info.get("kind") in kinds and role in temperature_roles(fields)
+
+    return present
+
+
+def _temperature(role: str) -> Callable[..., float | None]:
+    def value(fields: dict[str, Any], _controller: Any, _info: Any) -> float | None:
+        channel = temperature_roles(fields).get(role)
+        return None if channel is None else deci_celsius(fields.get(channel))
+
+    return value
+
+
+def _controller_attributes(
+    _fields: Any, controller: dict[str, Any] | None, _info: Any
+) -> dict[str, Any]:
+    controller = controller or {}
+    flags = {
+        key: None if controller.get(channel) is None else bool(controller[channel])
+        for key, channel in (
+            ("target_on", "TargetOnOff"),
+            ("heater_on", "HeaterOn"),
+            ("comfort_active", "ComfortActive"),
+        )
+    }
+    return {"advice_level": _ev_number(controller, "AdviceLevel"), **flags}
+
+
+def _relations(_fields: Any, _controller: Any, info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "role": info.get("role"),
+        "heats_water": info.get("heats_water", False),
+        "heated_by_heat_pump": info.get("heated_by_heat_pump", False),
+        "source": info.get("source"),
+    }
+
+
+def _temperature_sensor(key: str, name: str, **kwargs: Any) -> SolarCubeHvacSensorDescription:
+    return SolarCubeHvacSensorDescription(
+        key=key,
+        name=name,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        **kwargs,
+    )
+
+
+HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
+    _temperature_sensor(
+        "room_temperature",
+        "Room Temperature",
+        present=_has("Temperature", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: deci_celsius(fields.get("Temperature")),
+    ),
+    _temperature_sensor(
+        "tank_temperature",
+        "Tank Temperature",
+        present=_has("Temperature", kinds=("water_heater",)),
+        value=lambda fields, _c, _i: deci_celsius(fields.get("Temperature")),
+    ),
+    _temperature_sensor(
+        "target_temperature",
+        "Target Temperature",
+        present=_has("TargetTemperature", "TemperatureSetpoint"),
+        value=lambda fields, _c, _i: target_temperature(fields),
+    ),
+    *(
+        _temperature_sensor(
+            f"{role}_temperature",
+            f"{name} Temperature",
+            present=_has_temperature(role, kinds),
+            value=_temperature(role),
+        )
+        for role, name, kinds in (
+            ("flow", "Flow", ("heat_pump", "boiler")),
+            ("return", "Return", ("heat_pump", "boiler")),
+            ("dhw", "Hot Water", ("heat_pump",)),
+            ("outdoor", "Outdoor", ("heat_pump",)),
+            ("brine_in", "Brine In", ("heat_pump",)),
+            ("brine_out", "Brine Out", ("heat_pump",)),
+        )
+    ),
+    _temperature_sensor(
+        "boiler_temperature",
+        "Boiler Temperature",
+        present=lambda fields, _c, info: info.get("kind") == "boiler"
+        and boiler_temperature(fields) is not None,
+        value=lambda fields, _c, _i: boiler_temperature(fields),
+    ),
+    _temperature_sensor(
+        "comfort_temperature",
+        "Comfort Temperature",
+        present=lambda _f, controller, info: comfort_temperature(controller, info)[1] is not None,
+        value=lambda _f, controller, info: comfort_temperature(controller, info)[0],
+        attributes=lambda _f, controller, info: {
+            "comfort_floor": {True: "on", False: "off"}.get(comfort_temperature(controller, info)[1]),
+            "comfort_active": None
+            if (controller or {}).get("ComfortActive") is None
+            else bool(controller["ComfortActive"]),
+        },
+    ),
+    SolarCubeHvacSensorDescription(
+        key="state",
+        name="State",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(STATES),
+        translation_key="hvac_state",
+        present=_kind("heat_pump", "water_heater", "boiler"),
+        value=lambda fields, _c, info: hvac_state(fields, info),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="mode",
+        name="Mode",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(MODES.values()),
+        translation_key="hvac_mode",
+        present=_has("Mode", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: hvac_mode(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="fan_speed",
+        name="Fan Speed",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FAN_SPEEDS.values()),
+        translation_key="hvac_fan_speed",
+        present=_has("FanSpeed", kinds=("heat_pump",)),
+        value=lambda fields, _c, _i: fan_speed(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="power",
+        name="Power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        present=_has("ActivePower", *HEATING_ELEMENT_PHASE_POWERS),
+        value=lambda fields, _c, _i: unit_power(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heating_level",
+        name="Heating Level",
+        state_class=SensorStateClass.MEASUREMENT,
+        present=_has("Level", kinds=("water_heater",)),
+        value=lambda fields, _c, _i: heating_level(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="sg_ready",
+        name="SG Ready",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SG_READY_STATES),
+        translation_key="hvac_sg_ready",
+        present=lambda fields, _c, _i: is_sg_ready(fields),
+        value=lambda fields, _c, _i: sg_ready_state(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="smart_heating",
+        name="Smart Heating",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SMART_HEATING_STATES),
+        translation_key="hvac_smart_heating",
+        present=_kind("heat_pump", "water_heater"),
+        value=lambda _f, controller, _i: smart_heating(controller),
+        attributes=_controller_attributes,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heat_pump_type",
+        name="Type",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(HEAT_PUMP_TYPES),
+        translation_key="hvac_heat_pump_type",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        present=_kind("heat_pump"),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="water_heater_type",
+        name="Heat Source",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(WATER_HEATER_TYPES),
+        translation_key="hvac_water_heater_type",
+        present=_kind("water_heater"),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="fuel",
+        name="Fuel",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FUELS),
+        translation_key="hvac_fuel",
+        present=_kind("boiler"),
+        value=lambda _f, _c, info: info.get("type"),
+        attributes=_relations,
+    ),
+    SolarCubeHvacSensorDescription(
+        key="heating_role",
+        name="Heating Role",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(ROLES),
+        translation_key="hvac_heating_role",
+        present=lambda _f, _c, info: info.get("role") is not None,
+        value=lambda _f, _c, info: info.get("role"),
+    ),
+)
+
+
+class SolarCubeHvacSensor(SolarCubeHvacEntity, SensorEntity):
+    """One value of one HVAC unit."""
+
+    entity_description: SolarCubeHvacSensorDescription
+
+    def __init__(
+        self,
+        coordinator: SolarCubeHvacCoordinator,
+        entry: ConfigEntry,
+        unique_id_prefix: str,
+        device: str,
+        description: SolarCubeHvacSensorDescription,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            entry=entry,
+            unique_id_prefix=unique_id_prefix,
+            device=device,
+            role=description.key,
+            name=description.name,
+        )
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        fields, info = self._fields, self._info
+        if fields is None or info is None:
+            return None
+        return self.entity_description.value(fields, self._controller, info)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attributes = self._discovery_attributes()
+        fields, info = self._fields, self._info
+        if fields is not None and info is not None and self.entity_description.attributes:
+            attributes.update(self.entity_description.attributes(fields, self._controller, info))
+        return attributes
+
+
+class SolarCubeGridPhaseLimitSensor(SolarCubeEntity):
+    """The current per phase the HVAC panel scales the grid phases to.
+
+    The same value as the EV panel's phase limit (the configured limit, or the
+    profile's grid connection power over three phases at 230 V), for sites
+    without chargers. Added with the first HVAC unit.
+    """
+
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _unrecorded_attributes = frozenset({ATTR_KEY, ATTR_ROLE})
+
+    def __init__(self, coordinator: SolarCubeHvacCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "grid_phase_limit")
+        self._attr_name = f"{entry.title} Grid Phase Limit"
+
+    @property
+    def native_value(self) -> float | None:
+        return (self.coordinator.data or {}).get("phase_limit_a")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {ATTR_KEY: "grid_phase_limit", ATTR_ROLE: "phase_limit"}

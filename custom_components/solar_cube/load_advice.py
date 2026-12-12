@@ -47,6 +47,11 @@ REASONS: tuple[tuple[int, str], ...] = (
     (32, "no_heating_demand"),
     (64, "comfort"),
     (128, "fallback_prices"),
+    (256, "battery_export"),
+    (512, "planned"),
+    (1024, "battery_grid_charge"),
+    (2048, "min_off_time"),
+    (4096, "fast_charging"),
 )
 
 # Load (api.ADVICE_LOADS) -> (display name, icon). The display name also forms
@@ -127,6 +132,25 @@ def next_change(
         ),
         None,
     )
+
+
+def level_since(slots: list[dict[str, Any]], now: datetime) -> datetime | None:
+    """Return when the level of the slot in progress began, or None without one.
+
+    Walks back from the slot in progress over consecutive slots of the same level;
+    the past slots hold what the plan advised then.
+    """
+
+    current = current_slot(slots, now)
+    level = slot_level(current)
+    if level is None:
+        return None
+    since = current["start"]
+    for slot in reversed([s for s in slots if s["start"] < current["start"]]):
+        if slot["start"] != since - SLOT_LENGTH or slot_level(slot) != level:
+            break
+        since = slot["start"]
+    return since
 
 
 def upcoming(slots: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:

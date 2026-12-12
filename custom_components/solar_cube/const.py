@@ -60,6 +60,56 @@ OPT_SEEDED_DASHBOARDS: Final = "_seeded_dashboards"
 # again without the user having to ask for it.
 OPT_FRONTEND_DEPS_REVISION: Final = "_frontend_deps_revision"
 
+# Optional dashboards: off when the integration is installed, each one added
+# next to the default dashboards only when its option is ticked, and removed
+# again when it is unticked.
+CONF_DASHBOARD_EV: Final = "dashboard_ev"
+CONF_DASHBOARD_HVAC: Final = "dashboard_hvac"
+OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC)
+
+# Current per phase (A) the EV and HVAC panels scale the grid phases to. 0 =
+# derived from the grid connection power in the hems profile (kW / 3 / 230 V).
+CONF_EV_PHASE_LIMIT_A: Final = "ev_phase_limit_a"
+# Whether the grid meter measures the EV chargers: "auto" follows hems_agent's
+# profile (flex_advice.ev.in_grid_meter), "yes"/"no" override it.
+CONF_EV_CHARGERS_IN_GRID_METER: Final = "ev_chargers_in_grid_meter"
+# The energy of one charge of the car [kWh] for the end estimate; 0 = hems_agent's.
+CONF_EV_CHARGE_ENERGY_KWH: Final = "ev_charge_energy_kwh"
+DEFAULT_EV_CHARGE_ENERGY_KWH: Final = 0
+EV_IN_GRID_METER_CHOICES: Final = ("auto", "yes", "no")
+DEFAULT_EV_CHARGERS_IN_GRID_METER: Final = "auto"
+DEFAULT_EV_PHASE_LIMIT_A: Final = 0
+# hems_agent's snapshot of the device profile (bucket/measurement it writes).
+PROFILE_BUCKET: Final = "profile"
+PROFILE_MEASUREMENT: Final = "device_profile"
+# Fields of the profile snapshot the EV panel uses.
+PROFILE_GRID_MAX_POWER_FIELD: Final = "grid_max_power_kw"
+PROFILE_EV_IN_GRID_METER_FIELD: Final = "cfg.flex_advice.ev.in_grid_meter"
+PROFILE_EV_DAILY_KWH_FIELD: Final = "cfg.flex_advice.ev.daily_kwh"
+PROFILE_EV_MIN_POWER_FIELD: Final = "cfg.flex_advice.ev.min_power_kw"
+# The kind of heat pump the HVAC panel draws: "auto" takes it from the OpenEMS
+# channels of each unit, then from hems_agent's profile; the others set it.
+CONF_HVAC_HEAT_PUMP_TYPE: Final = "hvac_heat_pump_type"
+HVAC_HEAT_PUMP_TYPE_CHOICES: Final = ("auto", "split", "air_water", "ground_water")
+DEFAULT_HVAC_HEAT_PUMP_TYPE: Final = "auto"
+# The fuel a boiler OpenEMS has is labelled with: "auto" takes it from
+# hems_agent's profile (heating_system), "none" leaves it unlabelled.
+CONF_HVAC_HEATING_SYSTEM: Final = "hvac_heating_system"
+HVAC_HEATING_SYSTEM_CHOICES: Final = ("auto", "gas", "coal", "pellet", "oil", "none")
+DEFAULT_HVAC_HEATING_SYSTEM: Final = "auto"
+# Fields of the profile snapshot the HVAC panel uses, by the key the panel
+# knows them under. Any of them may be missing.
+PROFILE_HVAC_FIELDS: Final = {
+    "heat_pump_type": "cfg.flex_advice.profile.heat_pump_type",
+    "heating_system": "cfg.flex_advice.profile.heating_system",
+    "water_heating": "cfg.flex_advice.profile.water_heating",
+    # The heating controller's comfort temperature [°C], for an OpenEMS without
+    # its ComfortTemperature channel.
+    "comfort_temperature": "cfg.flex_advice.heating.comfort_temperature",
+}
+# What hems_agent's plan works with for the EV (agents bucket, measurement cs).
+HEMS_EV_CHARGE_KWH_FIELD: Final = "cs/flex/ev/charge_kwh"
+
 # One-shot: overwrite the shipped dashboards, the Energy dashboard and the
 # shipped automations, discarding local edits to them.
 CONF_REAPPLY_DASHBOARDS: Final = "reapply_dashboards"
@@ -76,6 +126,18 @@ INTERNAL_OPTION_KEYS: Final = frozenset(
     }
 )
 
+# The cards this integration serves itself (frontend/), registered once per Home
+# Assistant run. A top-level hass.data key, not under DOMAIN: that is cleared when
+# the last entry unloads, and the static route cannot be registered twice.
+FRONTEND_DIR: Final = Path(__file__).parent / "frontend"
+FRONTEND_URL_PATH: Final = f"/{DOMAIN}_frontend"
+FRONTEND_CARDS: Final = (
+    "solar-cube-ev-card.js",
+    "solar-cube-hvac-card.js",
+    "solar-cube-energy-sankey-card.js",
+)
+DATA_FRONTEND_REGISTERED: Final = f"{DOMAIN}_frontend_registered"
+
 ISSUE_RESTART_REQUIRED: Final = "restart_required"
 # Raised when a shipped dashboard has been updated but the user's copy was
 # edited, so it was left alone rather than overwritten.
@@ -88,6 +150,7 @@ DASHBOARD_DEPENDENCIES_PATH: Final = PACKAGED_DASHBOARDS_DIR / "dependencies.jso
 
 # Lovelace Storage dashboards created on first setup, per language.
 # url_path values must be slug-like and contain a hyphen (Home Assistant validation).
+# A spec with "option" is optional: created only while that option is ticked.
 DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
     "en": (
         {
@@ -107,6 +170,20 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "title": "Solar Cube Forecasts",
             "icon": "mdi:weather-sunny-alert",
             "filename": "forecasts_solar_cube_en.yaml",
+        },
+        {
+            "url_path": "solar-cube-ev",
+            "title": "Solar Cube EV",
+            "icon": "mdi:ev-station",
+            "filename": "ev_solar_cube.yaml",
+            "option": CONF_DASHBOARD_EV,
+        },
+        {
+            "url_path": "solar-cube-hvac",
+            "title": "Solar Cube HVAC",
+            "icon": "mdi:heat-pump",
+            "filename": "hvac_solar_cube.yaml",
+            "option": CONF_DASHBOARD_HVAC,
         },
     ),
     "pl": (
@@ -128,6 +205,20 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "icon": "mdi:weather-sunny-alert",
             "filename": "forecasts_solar_cube_pl.yaml",
         },
+        {
+            "url_path": "solar-cube-ev",
+            "title": "Solar Cube EV",
+            "icon": "mdi:ev-station",
+            "filename": "ev_solar_cube.yaml",
+            "option": CONF_DASHBOARD_EV,
+        },
+        {
+            "url_path": "solar-cube-hvac",
+            "title": "Solar Cube HVAC",
+            "icon": "mdi:heat-pump",
+            "filename": "hvac_solar_cube.yaml",
+            "option": CONF_DASHBOARD_HVAC,
+        },
     ),
 }
 
@@ -137,6 +228,16 @@ OPTIMAL_ACTIONS_UPDATE_INTERVAL: Final = timedelta(minutes=30)
 # The advice entities move to the next slot on the quarter hour from the cached
 # plan; the poll only picks up a new plan.
 LOAD_ADVICE_UPDATE_INTERVAL: Final = timedelta(minutes=5)
+# EV chargers: as often as the live data while there are any, rarely otherwise.
+EV_UPDATE_INTERVAL: Final = timedelta(seconds=30)
+EV_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
+# The grid connection power in the profile changes rarely.
+PROFILE_UPDATE_INTERVAL: Final = timedelta(minutes=30)
+# How often the chargers' charging starts and energies are read again.
+EV_SESSION_UPDATE_INTERVAL: Final = timedelta(minutes=5)
+# Heat pumps and air conditioners: like the EV chargers.
+HVAC_UPDATE_INTERVAL: Final = timedelta(seconds=30)
+HVAC_IDLE_UPDATE_INTERVAL: Final = timedelta(minutes=10)
 
 
 def normalize_language(value: str | None, fallback: str = DEFAULT_LANGUAGE) -> str:

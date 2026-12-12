@@ -11,7 +11,14 @@ from .api import SolarCubeApi, SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
+    CONF_DASHBOARD_EV,
+    CONF_DASHBOARD_HVAC,
     CONF_DATA_BUCKET,
+    CONF_EV_CHARGE_ENERGY_KWH,
+    CONF_EV_CHARGERS_IN_GRID_METER,
+    CONF_EV_PHASE_LIMIT_A,
+    CONF_HVAC_HEAT_PUMP_TYPE,
+    CONF_HVAC_HEATING_SYSTEM,
     CONF_IMPORT_DASHBOARDS,
     CONF_LANGUAGE,
     CONF_ORG,
@@ -20,6 +27,11 @@ from .const import (
     DEFAULT_AGENTS_BUCKET,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
     DEFAULT_DATA_BUCKET,
+    DEFAULT_EV_CHARGE_ENERGY_KWH,
+    DEFAULT_EV_CHARGERS_IN_GRID_METER,
+    DEFAULT_EV_PHASE_LIMIT_A,
+    DEFAULT_HVAC_HEAT_PUMP_TYPE,
+    DEFAULT_HVAC_HEATING_SYSTEM,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_NAME,
     DEFAULT_ORG,
@@ -27,6 +39,9 @@ from .const import (
     DEFAULT_RUN_FRONTEND_INSTALLER,
     DEFAULT_URL,
     DOMAIN,
+    EV_IN_GRID_METER_CHOICES,
+    HVAC_HEAT_PUMP_TYPE_CHOICES,
+    HVAC_HEATING_SYSTEM_CHOICES,
     INTERNAL_OPTION_KEYS,
     SUPPORTED_LANGUAGES,
     normalize_language,
@@ -37,6 +52,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, CONF_TOKEN, CONF_URL
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 from homeassistant.util.yaml import Secrets, load_yaml_dict
 
 
@@ -64,6 +80,44 @@ async def _async_validate_connection(
     return None
 
 
+# The InfluxDB tokens the Solar Cube boot script keeps in configuration.yaml.
+# Only the read-only one is followed at every start: on a device whose boot script
+# predates it, influxdb_token still holds an all-access token.
+# S105: these are key names, not credentials.
+YAML_READ_ONLY_TOKEN_KEY = "influxdb_read_only_token"  # noqa: S105
+YAML_TOKEN_KEY = "influxdb_token"  # noqa: S105
+
+
+async def async_token_from_configuration_yaml(
+    hass: Any, key: str = YAML_TOKEN_KEY
+) -> str:
+    """Load a top-level token from configuration.yaml (best-effort, "" if none).
+
+    The setup form offers the read-only token, or else influxdb_token; every
+    start follows the read-only one only (see
+    ``_async_sync_token_from_configuration_yaml`` in ``__init__``).
+    """
+
+    config_dir = Path(hass.config.config_dir)
+    config_path = config_dir / "configuration.yaml"
+
+    def _read() -> str:
+        if not config_path.is_file():
+            return ""
+        try:
+            data = load_yaml_dict(str(config_path), Secrets(config_dir))
+        except Exception:  # noqa: BLE001
+            return ""
+
+        if not isinstance(data, dict):
+            return ""
+
+        token = data.get(key)
+        return token.strip() if isinstance(token, str) else ""
+
+    return await hass.async_add_executor_job(_read)
+
+
 class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Solar Cube."""
 
@@ -72,26 +126,11 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     _reauth_entry: ConfigEntry | None = None
 
     async def _async_token_from_configuration_yaml(self) -> str:
-        """Load influxdb_token from configuration.yaml (best-effort)."""
+        """The read-only token from configuration.yaml, or else influxdb_token."""
 
-        config_dir = Path(self.hass.config.config_dir)
-        config_path = config_dir / "configuration.yaml"
-
-        def _read() -> str:
-            if not config_path.is_file():
-                return ""
-            try:
-                data = load_yaml_dict(str(config_path), Secrets(config_dir))
-            except Exception:  # noqa: BLE001
-                return ""
-
-            if not isinstance(data, dict):
-                return ""
-
-            token = data.get("influxdb_token")
-            return token.strip() if isinstance(token, str) else ""
-
-        return await self.hass.async_add_executor_job(_read)
+        return await async_token_from_configuration_yaml(
+            self.hass, YAML_READ_ONLY_TOKEN_KEY
+        ) or await async_token_from_configuration_yaml(self.hass, YAML_TOKEN_KEY)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -151,6 +190,9 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_CONFIGURE_ENERGY_DASHBOARD,
                     default=DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                 ): bool,
+                # Optional panels: off unless ticked, each on its own.
+                vol.Optional(CONF_DASHBOARD_EV, default=False): bool,
+                vol.Optional(CONF_DASHBOARD_HVAC, default=False): bool,
             }
         )
 
@@ -262,6 +304,24 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                             user_input.get(CONF_LANGUAGE),
                             current.get(CONF_LANGUAGE),
                         ),
+                        CONF_DASHBOARD_EV: user_input.get(CONF_DASHBOARD_EV, False),
+                        CONF_DASHBOARD_HVAC: user_input.get(CONF_DASHBOARD_HVAC, False),
+                        CONF_EV_PHASE_LIMIT_A: user_input.get(
+                            CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A
+                        ),
+                        CONF_EV_CHARGERS_IN_GRID_METER: user_input.get(
+                            CONF_EV_CHARGERS_IN_GRID_METER,
+                            DEFAULT_EV_CHARGERS_IN_GRID_METER,
+                        ),
+                        CONF_EV_CHARGE_ENERGY_KWH: user_input.get(
+                            CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
+                        ),
+                        CONF_HVAC_HEAT_PUMP_TYPE: user_input.get(
+                            CONF_HVAC_HEAT_PUMP_TYPE, DEFAULT_HVAC_HEAT_PUMP_TYPE
+                        ),
+                        CONF_HVAC_HEATING_SYSTEM: user_input.get(
+                            CONF_HVAC_HEATING_SYSTEM, DEFAULT_HVAC_HEATING_SYSTEM
+                        ),
                         CONF_RUN_FRONTEND_INSTALLER: user_input.get(
                             CONF_RUN_FRONTEND_INSTALLER,
                             DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -334,6 +394,55 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
                     ),
                 ): bool,
+                vol.Required(
+                    CONF_DASHBOARD_EV, default=current.get(CONF_DASHBOARD_EV, False)
+                ): bool,
+                vol.Required(
+                    CONF_DASHBOARD_HVAC, default=current.get(CONF_DASHBOARD_HVAC, False)
+                ): bool,
+                vol.Required(
+                    CONF_EV_PHASE_LIMIT_A,
+                    default=current.get(CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=1000)),
+                vol.Required(
+                    CONF_EV_CHARGERS_IN_GRID_METER,
+                    default=current.get(
+                        CONF_EV_CHARGERS_IN_GRID_METER,
+                        DEFAULT_EV_CHARGERS_IN_GRID_METER,
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(EV_IN_GRID_METER_CHOICES),
+                        translation_key=CONF_EV_CHARGERS_IN_GRID_METER,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_EV_CHARGE_ENERGY_KWH,
+                    default=current.get(
+                        CONF_EV_CHARGE_ENERGY_KWH, DEFAULT_EV_CHARGE_ENERGY_KWH
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=200)),
+                vol.Required(
+                    CONF_HVAC_HEAT_PUMP_TYPE,
+                    default=current.get(CONF_HVAC_HEAT_PUMP_TYPE, DEFAULT_HVAC_HEAT_PUMP_TYPE),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(HVAC_HEAT_PUMP_TYPE_CHOICES),
+                        translation_key=CONF_HVAC_HEAT_PUMP_TYPE,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_HVAC_HEATING_SYSTEM,
+                    default=current.get(CONF_HVAC_HEATING_SYSTEM, DEFAULT_HVAC_HEATING_SYSTEM),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(HVAC_HEATING_SYSTEM_CHOICES),
+                        translation_key=CONF_HVAC_HEATING_SYSTEM,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
             }
         )
 

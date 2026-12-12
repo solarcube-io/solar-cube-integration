@@ -55,6 +55,13 @@ def mock_api():
         api.async_get_forecast = AsyncMock(return_value=[])
         api.async_get_optimal_actions = AsyncMock(return_value=[])
         api.async_get_load_advice = AsyncMock(return_value={})
+        api.async_get_charging_sessions = AsyncMock(return_value={})
+        api.async_get_ev_chargers = AsyncMock(
+            return_value={"chargers": {}, "controllers": {}}
+        )
+        api.async_get_hvac_devices = AsyncMock(
+            return_value={"devices": {}, "controllers": {}}
+        )
         api.close = MagicMock()
         yield api
 
@@ -233,7 +240,7 @@ class TestUpgradeFromLcdOptions:
 class TestSensorCurrency:
     """Monetary sensors use Home Assistant's currency, falling back to PLN."""
 
-    async def _unit(self, hass, mock_api, currency):
+    async def _unit(self, hass, mock_api, currency, entity_id="sensor.solar_cube_optimised_energy_total_savings"):
         hass.config.currency = currency
         entry = MockConfigEntry(
             domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=ENTRY_DATA
@@ -241,8 +248,12 @@ class TestSensorCurrency:
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        sensor = hass.states.get("sensor.solar_cube_optimised_energy_total_savings")
+        sensor = hass.states.get(entity_id)
         return sensor.attributes["unit_of_measurement"]
+
+    async def test_energy_prices_are_currency_per_kwh(self, hass, mock_api) -> None:
+        """The Energy dashboard takes a price only in <currency>/<energy unit>."""
+        assert await self._unit(hass, mock_api, "PLN", "sensor.solar_cube_buy_energy_price") == "PLN/kWh"
 
     async def test_configured_currency_is_used(self, hass, mock_api) -> None:
         assert await self._unit(hass, mock_api, "EUR") == "EUR"
@@ -286,6 +297,13 @@ class TestFrontendInstallerNeverRunsUnderTest:
             api.async_get_forecast = AsyncMock(return_value={})
             api.async_get_optimal_actions = AsyncMock(return_value={})
             api.async_get_load_advice = AsyncMock(return_value={})
+            api.async_get_charging_sessions = AsyncMock(return_value={})
+            api.async_get_ev_chargers = AsyncMock(
+                return_value={"chargers": {}, "controllers": {}}
+            )
+            api.async_get_hvac_devices = AsyncMock(
+                return_value={"devices": {}, "controllers": {}}
+            )
             await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
 
@@ -356,3 +374,26 @@ class TestCardsInstalledAgainAfterAnUpgrade:
 
         no_frontend_installer.assert_not_awaited()
         assert OPT_FRONTEND_DEPS_REVISION not in entry.options
+
+
+class TestHelperIntegrations:
+    """The calendar and the weather the shipped dashboards use come with them."""
+
+    async def _setup(self, hass, import_dashboards: bool) -> None:
+        data = {**ENTRY_DATA, CONF_IMPORT_DASHBOARDS: import_dashboards}
+        entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="Solar Cube", data=data)
+        entry.add_to_hass(hass)
+        with (
+            patch("custom_components.solar_cube._async_ensure_storage_dashboards", AsyncMock(return_value=False)),
+            patch("custom_components.solar_cube._async_ensure_automations", AsyncMock(return_value=False)),
+        ):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+    async def test_added_with_the_dashboards(self, hass, mock_api, no_helper_integrations) -> None:
+        await self._setup(hass, import_dashboards=True)
+        no_helper_integrations.assert_awaited_once_with(hass)
+
+    async def test_not_without_the_dashboards(self, hass, mock_api, no_helper_integrations) -> None:
+        await self._setup(hass, import_dashboards=False)
+        no_helper_integrations.assert_not_awaited()

@@ -13,6 +13,11 @@ from typing import Any
 import yaml
 
 from .api import SolarCubeApi
+from .config_flow import (
+    YAML_READ_ONLY_TOKEN_KEY,
+    _async_validate_connection,
+    async_token_from_configuration_yaml,
+)
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
@@ -26,13 +31,18 @@ from .const import (
     DASHBOARD_SPECS,
     DATA_AUTOMATIONS_IMPORTED,
     DATA_ENTRIES,
+    DATA_FRONTEND_REGISTERED,
     DATA_LOVELACE_RETRY_SCHEDULED,
     DATA_RESTART_NOTIFICATION_SHOWN,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
+    DEFAULT_DATA_BUCKET,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_REAPPLY_DASHBOARDS,
     DEFAULT_RUN_FRONTEND_INSTALLER,
     DOMAIN,
+    FRONTEND_CARDS,
+    FRONTEND_DIR,
+    FRONTEND_URL_PATH,
     ISSUE_DASHBOARDS_OUTDATED,
     ISSUE_RESTART_REQUIRED,
     OPT_FRONTEND_DEPS_REVISION,
@@ -45,15 +55,24 @@ from .const import (
 from .coordinator import (
     COUNTER_GUARD_STORAGE_VERSION,
     SolarCubeDataCoordinator,
+    SolarCubeEvCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeHvacCoordinator,
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
+    ev_counter_guard_storage_key,
 )
 from .sensor_definitions import SENSOR_DEFINITIONS
+from .site_setup import async_ensure_helper_integrations
 
 from homeassistant.components import persistent_notification
-from homeassistant.components.frontend import async_register_built_in_panel
+from homeassistant.components.frontend import (
+    add_extra_js_url,
+    async_register_built_in_panel,
+    async_remove_panel,
+)
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_NAME,
@@ -65,8 +84,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 from homeassistant.util.yaml import Secrets, load_yaml_dict
 
 PLATFORMS = ["sensor", "binary_sensor"]
@@ -81,6 +102,12 @@ MAX_BACKUPS = 3
 # Per-entry counter of update-listener callbacks to ignore, one per one-shot
 # option write performed during setup.
 SUPPRESSED_RELOADS = "suppressed_reloads"
+
+# hass.data[DOMAIN] keys of the storage dashboard import: the lock that runs one
+# import at a time, and the dashboards it created in this run, by url_path (see
+# _async_ensure_storage_dashboards).
+DATA_DASHBOARDS_LOCK = "dashboards_lock"
+DATA_CREATED_DASHBOARDS = "created_dashboards"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -137,6 +164,59 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+async def _async_sync_token_from_configuration_yaml(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Follow the read-only InfluxDB token in configuration.yaml.
+
+    On a Solar Cube device the boot script keeps a read-only token there as
+    influxdb_read_only_token and writes a new one whenever it has to create one.
+    The entry keeps the token it was set up with, so without this it would hold
+    on to an old, possibly write-capable token. Only that key is followed, never
+    influxdb_token: on a device whose boot script predates the read-only token,
+    influxdb_token still holds an all-access one. Without the key nothing
+    changes. A different token is taken over only when it passes the setup
+    form's read check (a query on the data bucket); otherwise the current one
+    stays.
+    """
+
+    yaml_token = await async_token_from_configuration_yaml(
+        hass, YAML_READ_ONLY_TOKEN_KEY
+    )
+    config = {**entry.data, **entry.options}
+    if not yaml_token or yaml_token == (config.get(CONF_TOKEN) or "").strip():
+        return
+
+    if error := await _async_validate_connection(
+        hass,
+        url=config[CONF_URL],
+        token=yaml_token,
+        org=config[CONF_ORG],
+        bucket=config.get(CONF_DATA_BUCKET) or DEFAULT_DATA_BUCKET,
+    ):
+        LOGGER.warning(
+            "The read-only InfluxDB token in configuration.yaml "
+            "(influxdb_read_only_token) differs from the one Solar Cube uses but "
+            "failed validation (%s); keeping the current token",
+            error,
+        )
+        return
+
+    # Replaced wherever the entry keeps a token, so that the old one does not
+    # stay in Home Assistant's storage. Runs before the update listener is
+    # registered, so the write does not reload the entry.
+    new_options = dict(entry.options)
+    if CONF_TOKEN in new_options:
+        new_options[CONF_TOKEN] = yaml_token
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_TOKEN: yaml_token}, options=new_options
+    )
+    LOGGER.info(
+        "Solar Cube now uses the read-only InfluxDB token from configuration.yaml "
+        "(influxdb_read_only_token) instead of the one stored in its settings"
+    )
+
+
 TOOLS_DIR = Path(__file__).parent / "tools"
 # Everything that decides which cards are installed and how they are registered.
 FRONTEND_INSTALLER_FILES = ("install_frontend_deps.sh", "lovelace_resources.py")
@@ -165,6 +245,23 @@ def _frontend_cards_outdated(config_dir: str, installed_revision: str | None) ->
         return "/local/solar_cube/" in resources.read_text(encoding="utf-8")
     except OSError:
         return False
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Serve the cards in frontend/ and load them on every dashboard.
+
+    The version in the URL makes browsers fetch a card again after an upgrade.
+    """
+
+    if hass.data.get(DATA_FRONTEND_REGISTERED) or getattr(hass, "http", None) is None:
+        return
+    hass.data[DATA_FRONTEND_REGISTERED] = True
+    integration = await async_get_integration(hass, DOMAIN)
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(FRONTEND_URL_PATH, str(FRONTEND_DIR), True)]
+    )
+    for card in FRONTEND_CARDS:
+        add_extra_js_url(hass, f"{FRONTEND_URL_PATH}/{card}?v={integration.version}")
 
 
 async def _async_run_frontend_installer(
@@ -196,6 +293,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # for this startup, we'll create the issue again.
     ir.async_delete_issue(hass, DOMAIN, ISSUE_RESTART_REQUIRED)
 
+    await _async_sync_token_from_configuration_yaml(hass, entry)
+
     # Options override entry.data so settings can be updated without removing the entry.
     config = {**entry.data, **entry.options}
 
@@ -213,6 +312,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     forecast_coordinator = SolarCubeForecastCoordinator(hass, api, config)
     optimal_coordinator = SolarCubeOptimalActionsCoordinator(hass, api, config)
     advice_coordinator = SolarCubeLoadAdviceCoordinator(hass, api, config)
+    ev_coordinator = SolarCubeEvCoordinator(hass, api, config, entry_id=entry.entry_id)
+    hvac_coordinator = SolarCubeHvacCoordinator(hass, api, config)
 
     try:
         await data_coordinator.async_config_entry_first_refresh()
@@ -227,6 +328,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # first query must not hold up the setup: its entities follow once a poll
     # succeeds.
     await advice_coordinator.async_refresh()
+    # Likewise the EV chargers: most sites have none.
+    await ev_coordinator.async_refresh()
+    # And the heat pumps and air conditioners.
+    await hvac_coordinator.async_refresh()
+    await _async_register_frontend(hass)
 
     domain_data = _domain_data(hass)
     domain_data[DATA_ENTRIES][entry.entry_id] = {
@@ -235,6 +341,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "forecast_coordinator": forecast_coordinator,
         "optimal_coordinator": optimal_coordinator,
         "advice_coordinator": advice_coordinator,
+        "ev_coordinator": ev_coordinator,
+        "hvac_coordinator": hvac_coordinator,
         CONF_DATA_BUCKET: config[CONF_DATA_BUCKET],
         CONF_AGENTS_BUCKET: config[CONF_AGENTS_BUCKET],
         CONF_NAME: config.get(CONF_NAME) or entry.title,
@@ -285,6 +393,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, entry, config, reapply=reapply
         )
         restart_needed |= await _async_ensure_automations(hass, update=reapply)
+
+        # The calendar the MeteoAlarm automation writes to and the weather the
+        # main dashboard shows; added once Home Assistant has started. Then the
+        # dashboards again: they name the weather entity as this site has it,
+        # which a Met.no weather added just now only now tells.
+        async def _async_add_helpers(hass: HomeAssistant) -> None:
+            await async_ensure_helper_integrations(hass)
+            await _async_ensure_storage_dashboards(hass, entry, config)
+
+        entry.async_on_unload(async_at_started(hass, _async_add_helpers))
 
     # Optional: one-shot configure the built-in Energy dashboard.
     if (
@@ -423,6 +541,26 @@ def _prune_backups(pattern_dir: Path, prefix: str) -> None:
             stale.unlink()
 
 
+# Earlier shipped versions of each automation, as sha256 of their content
+# (_automation_fingerprint). An installed automation still exactly like one of
+# them was never edited, so a newer shipped version replaces it on start; an
+# edited one is left alone. Add the old version here whenever a shipped
+# automation changes.
+PREVIOUS_SHIPPED_AUTOMATIONS: dict[str, frozenset[str]] = {
+    # v0.1.0-v0.4.x: added the alert again after every restart.
+    "solar_cube_meteoalert": frozenset(
+        {"678cb63376d87b63be30e5250939ef38e00ac6a346856bf25c94f1edfb0aa23a"}
+    ),
+}
+
+
+def _automation_fingerprint(automation: dict[str, Any]) -> str:
+    """sha256 of an automation's content, independent of key order."""
+    return hashlib.sha256(
+        json.dumps(automation, sort_keys=True, ensure_ascii=False, default=str).encode()
+    ).hexdigest()
+
+
 async def _async_ensure_automations(
     hass: HomeAssistant, update: bool = False
 ) -> bool:
@@ -430,9 +568,10 @@ async def _async_ensure_automations(
 
     Best-effort merge of shipped automations from the packaged
     ``dashboards/automations.yaml``, deduplicated by non-empty 'id' (preferred)
-    or 'alias'. Existing automations are left alone unless ``update`` is set, in
-    which case a shipped automation replaces the local one with the same id --
-    otherwise there is no way to pick up a corrected automation.
+    or 'alias'. An existing automation is replaced by the shipped one with the
+    same id when ``update`` is set, or when it is still exactly an earlier
+    shipped version (PREVIOUS_SHIPPED_AUTOMATIONS); otherwise it is left alone,
+    as the user may have edited it.
     """
 
     domain_data = _domain_data(hass)
@@ -471,16 +610,20 @@ async def _async_ensure_automations(
             automation_id = str(automation.get("id") or "").strip()
             automation_alias = str(automation.get("alias") or "").strip()
 
-            # Replace by id when re-applying, otherwise leave it alone.
+            # Replace by id when re-applying, or when it is an unedited earlier
+            # shipped version; otherwise leave it alone.
             if automation_id and automation_id in existing_ids:
-                if not update:
-                    continue
+                previous = PREVIOUS_SHIPPED_AUTOMATIONS.get(automation_id, frozenset())
                 for index, current in enumerate(existing):
-                    if str(current.get("id") or "").strip() == automation_id:
-                        if current != automation:
-                            existing[index] = automation
-                            changed = True
-                        break
+                    if str(current.get("id") or "").strip() != automation_id:
+                        continue
+                    if current != automation and (
+                        update or _automation_fingerprint(current) in previous
+                    ):
+                        existing[index] = automation
+                        changed = True
+                        LOGGER.info("Updated the shipped automation %s", automation_id)
+                    break
                 continue
             if (
                 not automation_id
@@ -653,6 +796,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await Store(
         hass, COUNTER_GUARD_STORAGE_VERSION, counter_guard_storage_key(entry.entry_id)
     ).async_remove()
+    await Store(
+        hass, COUNTER_GUARD_STORAGE_VERSION, ev_counter_guard_storage_key(entry.entry_id)
+    ).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -692,8 +838,53 @@ def _config_fingerprint(config: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# The weather entity the shipped dashboards name. Met.no names its home forecast
+# after Home Assistant's home location (weather.forecast_dom, weather.home, ...).
+SHIPPED_WEATHER_ENTITY = "weather.forecast_home"
+
+
+def _site_entity_ids(hass: HomeAssistant) -> dict[str, str]:
+    """The site's own ids of the entities the shipped dashboards name differently."""
+    weather = er.async_get(hass).async_get_entity_id("weather", "met", "home")
+    if weather and weather != SHIPPED_WEATHER_ENTITY:
+        return {SHIPPED_WEATHER_ENTITY: weather}
+    return {}
+
+
+def _with_site_entity_ids(value: Any, mapping: dict[str, str]) -> Any:
+    """A dashboard config with the shipped entity ids replaced by the site's."""
+    if not mapping:
+        return value
+    if isinstance(value, str):
+        for shipped, site in mapping.items():
+            value = value.replace(shipped, site)
+        return value
+    if isinstance(value, list):
+        return [_with_site_entity_ids(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {key: _with_site_entity_ids(item, mapping) for key, item in value.items()}
+    return value
+
+
 async def _async_ensure_storage_dashboards(
     hass: HomeAssistant, entry: ConfigEntry, config: dict[str, Any], reapply: bool = False
+) -> bool:
+    """Run _async_seed_storage_dashboards, one call at a time.
+
+    Setup calls it, and so do the helpers added once Home Assistant has started
+    (async_at_started, which runs them at once when it already has, e.g. after an
+    optional dashboard was ticked). Run side by side, both found a new dashboard
+    missing and the second failed to create it ("The URL ... is already in
+    use"), so the import was reported as incomplete.
+    """
+
+    lock = _domain_data(hass).setdefault(DATA_DASHBOARDS_LOCK, asyncio.Lock())
+    async with lock:
+        return await _async_seed_storage_dashboards(hass, entry, config, reapply)
+
+
+async def _async_seed_storage_dashboards(
+    hass: HomeAssistant, entry: ConfigEntry, config: dict[str, Any], reapply: bool
 ) -> bool:
     """Ensure Solar Cube dashboards exist as Lovelace Storage dashboards.
 
@@ -754,6 +945,7 @@ async def _async_ensure_storage_dashboards(
         return False
 
     changed = False
+    site_entity_ids = _site_entity_ids(hass)
     # Any dashboard we could not import means the one-shot marker must NOT be
     # recorded, so the next restart tries again. Appliance users cannot
     # re-trigger the import themselves.
@@ -807,8 +999,42 @@ async def _async_ensure_storage_dashboards(
 
     lovelace_data = hass.data[LOVELACE_DATA]
 
+    # A dashboard an earlier call created is missing from a collection loaded
+    # anew until Home Assistant writes the collection out (seconds later). While
+    # it is still registered, i.e. the user has not deleted it, it exists.
+    created: dict[str, dict[str, Any]] = domain_data.setdefault(
+        DATA_CREATED_DASHBOARDS, {}
+    )
+    for url_path, item in created.items():
+        if url_path not in existing and url_path in lovelace_data.dashboards:
+            existing[url_path] = item
+
     for spec in dashboard_specs:
         url_path = spec["url_path"]
+
+        option = spec.get("option")
+        if option and not config.get(option, False):
+            # An optional dashboard that is not ticked: remove the copy this
+            # integration created, if any. A dashboard of the user's own with
+            # the same path was never seeded and is left alone.
+            if url_path in seeded:
+                if (item := existing.get(url_path)) is not None:
+                    try:
+                        await LovelaceStorage(hass, item).async_delete()
+                        await dashboards_collection.async_delete_item(item["id"])
+                    except Exception as err:  # noqa: BLE001
+                        LOGGER.warning(
+                            "Solar Cube failed to remove dashboard %s: %s", url_path, err
+                        )
+                        failed = True
+                        continue
+                lovelace_data.dashboards.pop(url_path, None)
+                async_remove_panel(hass, url_path, warn_if_unknown=False)
+                seeded.pop(url_path)
+                created.pop(url_path, None)
+                changed = True
+                LOGGER.info("Removed Lovelace Storage dashboard '%s'", url_path)
+            continue
 
         source_path = await hass.async_add_executor_job(
             _resolve_source, spec["filename"]
@@ -838,6 +1064,7 @@ async def _async_ensure_storage_dashboards(
             failed = True
             continue
 
+        config_dict = _with_site_entity_ids(config_dict, site_entity_ids)
         shipped = _config_fingerprint(config_dict)
 
         item = existing.get(url_path)
@@ -860,6 +1087,7 @@ async def _async_ensure_storage_dashboards(
                 )
                 failed = True
                 continue
+            created[url_path] = item
             changed = True
 
         store = LovelaceStorage(hass, item)
