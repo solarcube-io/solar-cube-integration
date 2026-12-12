@@ -17,7 +17,9 @@ Each definition describes one scalar value read from InfluxDB:
 ``range_start``  Flux range start for the lookup window (default ``-5m``)
 ``division``     raw value is divided by this before display
 ``unit``         native unit; the literal ``"currency"`` resolves to the Home
-                 Assistant configured currency at entity-creation time
+                 Assistant configured currency at entity-creation time, and
+                 ``"currency/kWh"`` to that per kWh (e.g. PLN/kWh), the unit the
+                 Energy dashboard needs for an energy price
 """
 from __future__ import annotations
 
@@ -191,7 +193,7 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "name": "Buy Energy Price",
         "measurement": "cs",
         "field": "cs/prices/buy_total_price_per_kwh",
-        "unit": "per kWh",
+        "unit": "currency/kWh",
         "source": "agents",
         "range_start": "-60m",
     },
@@ -200,7 +202,7 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "name": "Sell Energy Price",
         "measurement": "cs",
         "field": "cs/prices/sell_price_per_kwh",
-        "unit": "per kWh",
+        "unit": "currency/kWh",
         "source": "agents",
         "range_start": "-60m",
     },

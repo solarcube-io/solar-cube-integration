@@ -55,6 +55,19 @@ def no_frontend_installer(request: pytest.FixtureRequest):
         yield mocked
 
 
+@pytest.fixture(autouse=True)
+def no_helper_integrations():
+    """Keep the local calendar and Met.no flows out of the tests: Met.no would
+    fetch a forecast. tests/test_site_setup.py tests them with the flows mocked."""
+    from unittest.mock import AsyncMock, patch
+
+    with patch(
+        "custom_components.solar_cube.async_ensure_helper_integrations",
+        new_callable=AsyncMock,
+    ) as mocked:
+        yield mocked
+
+
 @pytest.fixture
 def utc_timezone():
     """Pin Home Assistant's local timezone to UTC.

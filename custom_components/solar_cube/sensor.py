@@ -201,6 +201,8 @@ async def async_setup_entry(
         device_class = definition.get("device_class")
         if unit == "currency":
             unit = hass_currency
+        elif unit == "currency/kWh":
+            unit = f"{hass_currency}/kWh"
         description = SensorEntityDescription(
             key=definition["key"],
             name=definition["name"],

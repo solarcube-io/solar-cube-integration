@@ -56,6 +56,7 @@ from .coordinator import (
     counter_guard_storage_key,
 )
 from .sensor_definitions import SENSOR_DEFINITIONS
+from .site_setup import async_ensure_helper_integrations
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.frontend import (
@@ -75,6 +76,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
@@ -318,6 +320,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, entry, config, reapply=reapply
         )
         restart_needed |= await _async_ensure_automations(hass, update=reapply)
+
+        # The calendar the MeteoAlarm automation writes to and the weather the
+        # main dashboard shows; added once Home Assistant has started.
+        async def _async_add_helpers(hass: HomeAssistant) -> None:
+            await async_ensure_helper_integrations(hass)
+
+        entry.async_on_unload(async_at_started(hass, _async_add_helpers))
 
     # Optional: one-shot configure the built-in Energy dashboard.
     if (
