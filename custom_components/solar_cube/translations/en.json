@@ -15,7 +15,8 @@
           "language": "Dashboard language",
           "run_frontend_installer": "Automatically download the required dashboard cards (recommended)",
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
-          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)"
+          "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
+          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)"
         }
       },
       "reauth_confirm": {
@@ -56,7 +57,8 @@
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
           "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
-          "ev_phase_limit_a": "EV panel: grid current per phase in A (0 = from the grid connection power in the profile)",
+          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)",
+          "ev_phase_limit_a": "EV and HVAC panels: grid current per phase in A (0 = from the grid connection power in the profile)",
           "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers",
           "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)"
         }
@@ -121,6 +123,46 @@
           "rather_not": "Minimum",
           "rather_yes": "Charging",
           "certainly_yes": "Full power"
+        }
+      },
+      "hvac_state": {
+        "state": {
+          "off": "Off",
+          "heating": "Heating",
+          "cooling": "Cooling",
+          "auto": "Auto",
+          "drying": "Drying",
+          "fan": "Fan only",
+          "on": "On",
+          "no_connection": "No connection"
+        }
+      },
+      "hvac_mode": {
+        "state": {
+          "cool": "Cool",
+          "heat": "Heat",
+          "auto": "Auto",
+          "dry": "Dry",
+          "fan_only": "Fan only"
+        }
+      },
+      "hvac_fan_speed": {
+        "state": {
+          "auto": "Auto",
+          "low": "Low",
+          "mid": "Medium",
+          "high": "High"
+        }
+      },
+      "hvac_smart_heating": {
+        "state": {
+          "not_managed": "Not managed",
+          "no_advice": "No plan",
+          "certainly_not": "Blocked",
+          "rather_not": "Normal",
+          "rather_yes": "Recommended",
+          "certainly_yes": "Forced",
+          "comfort": "Comfort (room too cold)"
         }
       }
     }

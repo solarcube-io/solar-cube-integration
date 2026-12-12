@@ -15,7 +15,8 @@
           "language": "Język dashboardów",
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
-          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)"
+          "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
+          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)"
         }
       },
       "reauth_confirm": {
@@ -56,7 +57,8 @@
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
           "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)",
           "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
-          "ev_phase_limit_a": "Panel EV: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)",
+          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)",
+          "ev_phase_limit_a": "Panele EV i HVAC: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)",
           "ev_chargers_in_grid_meter": "Panel EV: ładowarki są objęte licznikiem przyłącza",
           "ev_charge_energy_kwh": "Panel EV: energia jednego ładowania auta w kWh (0 = z planu Solar Cube)"
         }
@@ -121,6 +123,46 @@
           "rather_not": "Minimalna moc",
           "rather_yes": "Ładowanie",
           "certainly_yes": "Pełna moc"
+        }
+      },
+      "hvac_state": {
+        "state": {
+          "off": "Wyłączona",
+          "heating": "Grzanie",
+          "cooling": "Chłodzenie",
+          "auto": "Automatycznie",
+          "drying": "Osuszanie",
+          "fan": "Wentylacja",
+          "on": "Włączona",
+          "no_connection": "Brak połączenia"
+        }
+      },
+      "hvac_mode": {
+        "state": {
+          "cool": "Chłodzenie",
+          "heat": "Grzanie",
+          "auto": "Automatyczny",
+          "dry": "Osuszanie",
+          "fan_only": "Wentylacja"
+        }
+      },
+      "hvac_fan_speed": {
+        "state": {
+          "auto": "Automatyczny",
+          "low": "Niski",
+          "mid": "Średni",
+          "high": "Wysoki"
+        }
+      },
+      "hvac_smart_heating": {
+        "state": {
+          "not_managed": "Bez sterowania",
+          "no_advice": "Brak planu",
+          "certainly_not": "Blokada",
+          "rather_not": "Normalnie",
+          "rather_yes": "Zalecane",
+          "certainly_yes": "Wymuszone",
+          "comfort": "Komfort (za zimno w pokoju)"
         }
       }
     }

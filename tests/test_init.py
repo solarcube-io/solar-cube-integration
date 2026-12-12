@@ -466,7 +466,9 @@ class TestFrontendRegistration:
         (config,) = hass.http.async_register_static_paths.await_args.args[0]
         assert config.path == str(FRONTEND_DIR)
         assert add_js.call_count == len(FRONTEND_CARDS)
-        assert add_js.call_args.args[1].endswith("solar-cube-ev-card.js?v=9.9.9")
+        urls = [call.args[1] for call in add_js.call_args_list]
+        assert any(url.endswith("solar-cube-ev-card.js?v=9.9.9") for url in urls)
+        assert any(url.endswith("solar-cube-hvac-card.js?v=9.9.9") for url in urls)
         for card in FRONTEND_CARDS:
             assert (FRONTEND_DIR / card).is_file()
 

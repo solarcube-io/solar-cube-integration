@@ -377,6 +377,9 @@ class TestEntities:
             api.async_get_optimal_actions = AsyncMock(return_value=[])
             api.async_get_load_advice = AsyncMock(return_value={})
             api.async_get_ev_chargers = chargers_mock
+            api.async_get_hvac_devices = AsyncMock(
+                return_value={"devices": {}, "controllers": {}}
+            )
             api.async_get_charging_sessions = AsyncMock(return_value={})
             api.close = MagicMock()
             entry = MockConfigEntry(

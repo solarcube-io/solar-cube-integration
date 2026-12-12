@@ -12,6 +12,7 @@ from .coordinator import (
     SolarCubeDataCoordinator,
     SolarCubeEvCoordinator,
     SolarCubeForecastCoordinator,
+    SolarCubeHvacCoordinator,
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
 )
@@ -29,6 +30,19 @@ from .ev import (
     phase_currents,
     smart_charging,
     wh_to_kwh,
+)
+from .hvac import (
+    FAN_SPEEDS,
+    MODES,
+    SMART_HEATING_STATES,
+    STATES,
+    SolarCubeHvacEntity,
+    async_add_hvac_entities,
+    deci_celsius,
+    fan_speed,
+    hvac_mode,
+    hvac_state,
+    smart_heating,
 )
 from .load_advice import (
     LEVELS,
@@ -55,6 +69,7 @@ from homeassistant.const import (
     UnitOfElectricCurrent,
     UnitOfEnergy,
     UnitOfPower,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -193,6 +208,7 @@ async def async_setup_entry(
     optimal_coordinator: SolarCubeOptimalActionsCoordinator = data["optimal_coordinator"]
     advice_coordinator: SolarCubeLoadAdviceCoordinator = data["advice_coordinator"]
     ev_coordinator: SolarCubeEvCoordinator = data["ev_coordinator"]
+    hvac_coordinator: SolarCubeHvacCoordinator = data["hvac_coordinator"]
 
     sensors: list[SensorEntity] = []
 
@@ -305,6 +321,19 @@ async def async_setup_entry(
             for description in EV_SENSORS
         ),
         lambda: (SolarCubeEvPhaseLimitSensor(ev_coordinator, entry),),
+    )
+
+    # Heat pumps and air conditioners: only for the units the live data has, and
+    # per unit only the values it reports.
+    async_add_hvac_entities(
+        entry,
+        hvac_coordinator,
+        async_add_entities,
+        HVAC_SENSORS,
+        lambda device, description: SolarCubeHvacSensor(
+            hvac_coordinator, entry, prefix, device, description
+        ),
+        lambda: (SolarCubeGridPhaseLimitSensor(hvac_coordinator, entry),),
     )
 
 
@@ -925,3 +954,155 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
             "charge_energy_kwh": (self.coordinator.data or {}).get("charge_energy_kwh"),
         }
 
+
+
+@dataclass(frozen=True, kw_only=True)
+class SolarCubeHvacSensorDescription(SensorEntityDescription):
+    """One sensor of each HVAC unit: its value from the unit's fields and those
+    of the heating controller (None if the site has none). Added once the unit
+    reports one of ``channels`` (none: always)."""
+
+    value: Callable[[dict[str, Any], dict[str, Any] | None], Any]
+    channels: tuple[str, ...] = ()
+    attributes: Callable[[dict[str, Any], dict[str, Any] | None], dict[str, Any]] | None = None
+
+
+def _hvac_controller_attributes(_fields: Any, controller: dict[str, Any] | None) -> dict[str, Any]:
+    controller = controller or {}
+    flags = {
+        key: None if controller.get(channel) is None else bool(controller[channel])
+        for key, channel in (("target_on", "TargetOnOff"), ("comfort_active", "ComfortActive"))
+    }
+    return {"advice_level": _ev_number(controller, "AdviceLevel"), **flags}
+
+
+HVAC_SENSORS: tuple[SolarCubeHvacSensorDescription, ...] = (
+    SolarCubeHvacSensorDescription(
+        key="room_temperature",
+        name="Room Temperature",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        channels=("Temperature",),
+        value=lambda fields, _: deci_celsius(fields.get("Temperature")),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="target_temperature",
+        name="Target Temperature",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        channels=("TargetTemperature",),
+        value=lambda fields, _: deci_celsius(fields.get("TargetTemperature")),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="state",
+        name="State",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(STATES),
+        translation_key="hvac_state",
+        value=lambda fields, _: hvac_state(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="mode",
+        name="Mode",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(MODES.values()),
+        translation_key="hvac_mode",
+        channels=("Mode",),
+        value=lambda fields, _: hvac_mode(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="fan_speed",
+        name="Fan Speed",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(FAN_SPEEDS.values()),
+        translation_key="hvac_fan_speed",
+        channels=("FanSpeed",),
+        value=lambda fields, _: fan_speed(fields),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="power",
+        name="Power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        channels=("ActivePower",),
+        value=lambda fields, _: _ev_number(fields, "ActivePower"),
+    ),
+    SolarCubeHvacSensorDescription(
+        key="smart_heating",
+        name="Smart Heating",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SMART_HEATING_STATES),
+        translation_key="hvac_smart_heating",
+        value=lambda _, controller: smart_heating(controller),
+        attributes=_hvac_controller_attributes,
+    ),
+)
+
+
+class SolarCubeHvacSensor(SolarCubeHvacEntity, SensorEntity):
+    """One value of one HVAC unit."""
+
+    entity_description: SolarCubeHvacSensorDescription
+
+    def __init__(
+        self,
+        coordinator: SolarCubeHvacCoordinator,
+        entry: ConfigEntry,
+        unique_id_prefix: str,
+        device: str,
+        description: SolarCubeHvacSensorDescription,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            entry=entry,
+            unique_id_prefix=unique_id_prefix,
+            device=device,
+            role=description.key,
+            name=description.name,
+        )
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        fields = self._fields
+        if fields is None:
+            return None
+        return self.entity_description.value(fields, self._controller)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attributes = self._discovery_attributes()
+        fields = self._fields
+        if fields is not None and self.entity_description.attributes is not None:
+            attributes.update(self.entity_description.attributes(fields, self._controller))
+        return attributes
+
+
+class SolarCubeGridPhaseLimitSensor(SolarCubeEntity):
+    """The current per phase the HVAC panel scales the grid phases to.
+
+    The same value as the EV panel's phase limit (the configured limit, or the
+    profile's grid connection power over three phases at 230 V), for sites
+    without chargers. Added with the first HVAC unit.
+    """
+
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _unrecorded_attributes = frozenset({ATTR_KEY, ATTR_ROLE})
+
+    def __init__(self, coordinator: SolarCubeHvacCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "grid_phase_limit")
+        self._attr_name = f"{entry.title} Grid Phase Limit"
+
+    @property
+    def native_value(self) -> float | None:
+        return (self.coordinator.data or {}).get("phase_limit_a")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {ATTR_KEY: "grid_phase_limit", ATTR_ROLE: "phase_limit"}

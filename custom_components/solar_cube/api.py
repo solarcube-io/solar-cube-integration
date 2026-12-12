@@ -104,6 +104,79 @@ def parse_ev_fields(values: dict[str, Any]) -> dict[str, dict[str, dict[str, Any
     return {"chargers": chargers, "controllers": controllers}
 
 
+# Heat pumps and air conditioners (HVAC units), found by their channels rather
+# than by their component ids or drivers: a unit has a room temperature together
+# with a setpoint or an on/off switch (OpenEMS Heat nature plus the controls, as
+# Heat.Tuya has them). Clusters (heatCluster0, ...) repeat their members'
+# values and are left out. A controller that follows the hems heating advice
+# has the advice level and the on/off it decided.
+HVAC_DEVICE_CHANNELS: tuple[str, ...] = (
+    "Temperature",
+    "TargetTemperature",
+    "OnOff",
+    "Mode",
+    "FanSpeed",
+    "ActivePower",
+    "CommunicationFailed",
+    "ModbusCommunicationFailed",
+)
+HVAC_CONTROLLER_CHANNELS: tuple[str, ...] = (
+    "AdviceLevel",
+    "TargetOnOff",
+    "ComfortActive",
+    "NoAdvice",
+)
+_HVAC_FIELD_REGEX = (
+    rf"^[^\/]+\/({'|'.join(HVAC_DEVICE_CHANNELS + HVAC_CONTROLLER_CHANNELS)})$"
+)
+
+
+def is_hvac_device(component: str, channels: Iterable[str]) -> bool:
+    """Return whether a component's channels make it an HVAC unit."""
+
+    present = set(channels)
+    return (
+        "cluster" not in component.lower()
+        and "Temperature" in present
+        and bool(present & {"TargetTemperature", "OnOff"})
+    )
+
+
+def parse_hvac_fields(
+    values: dict[str, Any], known: Iterable[str] = ()
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Group ``{"heat0/Temperature": v, ...}`` by component.
+
+    Returns ``{"devices": {"heat0": {"Temperature": v}}, "controllers":
+    {"ctrlHeat0": {...}}}``. A component in ``known`` stays a device whatever
+    channels it has now: a unit that cannot be reached loses its temperatures but
+    keeps reporting that its communication failed.
+    """
+
+    components: dict[str, dict[str, Any]] = {}
+    for field, value in values.items():
+        component, _, channel = field.partition("/")
+        if component and channel:
+            components.setdefault(component, {})[channel] = value
+    known = set(known)
+    devices: dict[str, dict[str, Any]] = {}
+    controllers: dict[str, dict[str, Any]] = {}
+    for component, fields in components.items():
+        if component in known or is_hvac_device(component, fields):
+            devices[component] = {
+                channel: value
+                for channel, value in fields.items()
+                if channel in HVAC_DEVICE_CHANNELS
+            }
+        elif {"AdviceLevel", "TargetOnOff"} <= set(fields):
+            controllers[component] = {
+                channel: value
+                for channel, value in fields.items()
+                if channel in HVAC_CONTROLLER_CHANNELS
+            }
+    return {"devices": devices, "controllers": controllers}
+
+
 class SolarCubeApiAuthError(Exception):
     """Raised when InfluxDB returns an authentication error (401)."""
 
@@ -345,6 +418,34 @@ class SolarCubeApi:
             for record in table.records
         }
         return parse_ev_fields(values)
+
+    async def async_get_hvac_devices(
+        self,
+        bucket: str,
+        known: Iterable[str] = (),
+        measurement: str = "data",
+        range_start: str = "-10m",
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the latest values of every HVAC unit and heating controller.
+
+        One query for any number of units; see ``parse_hvac_fields`` for the
+        shape and ``known``. A site without any gets two empty dicts.
+        """
+
+        flux = (
+            f"from(bucket: {self._bucket_literal(bucket)}) "
+            f"|> range(start: {range_start}) "
+            f'|> filter(fn: (r) => r["_measurement"] == {self._flux_str_literal(measurement)}) '
+            f'|> filter(fn: (r) => r["_field"] =~ /{_HVAC_FIELD_REGEX}/) '
+            "|> last()"
+        )
+        result = await self._async_query(flux, "hvac_devices")
+        values = {
+            record.get_field(): record.get_value()
+            for table in result
+            for record in table.records
+        }
+        return parse_hvac_fields(values, known)
 
     async def async_get_charging_sessions(
         self,
