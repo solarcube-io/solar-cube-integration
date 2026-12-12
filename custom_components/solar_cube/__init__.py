@@ -101,6 +101,12 @@ MAX_BACKUPS = 3
 # option write performed during setup.
 SUPPRESSED_RELOADS = "suppressed_reloads"
 
+# hass.data[DOMAIN] keys of the storage dashboard import: the lock that runs one
+# import at a time, and the dashboards it created in this run, by url_path (see
+# _async_ensure_storage_dashboards).
+DATA_DASHBOARDS_LOCK = "dashboards_lock"
+DATA_CREATED_DASHBOARDS = "created_dashboards"
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration (config entries only)."""
@@ -829,6 +835,23 @@ def _with_site_entity_ids(value: Any, mapping: dict[str, str]) -> Any:
 async def _async_ensure_storage_dashboards(
     hass: HomeAssistant, entry: ConfigEntry, config: dict[str, Any], reapply: bool = False
 ) -> bool:
+    """Run _async_seed_storage_dashboards, one call at a time.
+
+    Setup calls it, and so do the helpers added once Home Assistant has started
+    (async_at_started, which runs them at once when it already has, e.g. after an
+    optional dashboard was ticked). Run side by side, both found a new dashboard
+    missing and the second failed to create it ("The URL ... is already in
+    use"), so the import was reported as incomplete.
+    """
+
+    lock = _domain_data(hass).setdefault(DATA_DASHBOARDS_LOCK, asyncio.Lock())
+    async with lock:
+        return await _async_seed_storage_dashboards(hass, entry, config, reapply)
+
+
+async def _async_seed_storage_dashboards(
+    hass: HomeAssistant, entry: ConfigEntry, config: dict[str, Any], reapply: bool
+) -> bool:
     """Ensure Solar Cube dashboards exist as Lovelace Storage dashboards.
 
     Creates them as documents the user can edit afterwards, and keeps them
@@ -942,6 +965,16 @@ async def _async_ensure_storage_dashboards(
 
     lovelace_data = hass.data[LOVELACE_DATA]
 
+    # A dashboard an earlier call created is missing from a collection loaded
+    # anew until Home Assistant writes the collection out (seconds later). While
+    # it is still registered, i.e. the user has not deleted it, it exists.
+    created: dict[str, dict[str, Any]] = domain_data.setdefault(
+        DATA_CREATED_DASHBOARDS, {}
+    )
+    for url_path, item in created.items():
+        if url_path not in existing and url_path in lovelace_data.dashboards:
+            existing[url_path] = item
+
     for spec in dashboard_specs:
         url_path = spec["url_path"]
 
@@ -964,6 +997,7 @@ async def _async_ensure_storage_dashboards(
                 lovelace_data.dashboards.pop(url_path, None)
                 async_remove_panel(hass, url_path, warn_if_unknown=False)
                 seeded.pop(url_path)
+                created.pop(url_path, None)
                 changed = True
                 LOGGER.info("Removed Lovelace Storage dashboard '%s'", url_path)
             continue
@@ -1019,6 +1053,7 @@ async def _async_ensure_storage_dashboards(
                 )
                 failed = True
                 continue
+            created[url_path] = item
             changed = True
 
         store = LovelaceStorage(hass, item)
