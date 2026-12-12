@@ -73,6 +73,34 @@ async def _async_validate_connection(
     return None
 
 
+async def async_token_from_configuration_yaml(hass: Any) -> str:
+    """Load influxdb_token from configuration.yaml (best-effort, "" if none).
+
+    On a Solar Cube device the boot script keeps a read-only InfluxDB token
+    there: the setup form offers it, and every start follows it (see
+    ``_async_sync_token_from_configuration_yaml`` in ``__init__``).
+    """
+
+    config_dir = Path(hass.config.config_dir)
+    config_path = config_dir / "configuration.yaml"
+
+    def _read() -> str:
+        if not config_path.is_file():
+            return ""
+        try:
+            data = load_yaml_dict(str(config_path), Secrets(config_dir))
+        except Exception:  # noqa: BLE001
+            return ""
+
+        if not isinstance(data, dict):
+            return ""
+
+        token = data.get("influxdb_token")
+        return token.strip() if isinstance(token, str) else ""
+
+    return await hass.async_add_executor_job(_read)
+
+
 class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Solar Cube."""
 
@@ -83,24 +111,7 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _async_token_from_configuration_yaml(self) -> str:
         """Load influxdb_token from configuration.yaml (best-effort)."""
 
-        config_dir = Path(self.hass.config.config_dir)
-        config_path = config_dir / "configuration.yaml"
-
-        def _read() -> str:
-            if not config_path.is_file():
-                return ""
-            try:
-                data = load_yaml_dict(str(config_path), Secrets(config_dir))
-            except Exception:  # noqa: BLE001
-                return ""
-
-            if not isinstance(data, dict):
-                return ""
-
-            token = data.get("influxdb_token")
-            return token.strip() if isinstance(token, str) else ""
-
-        return await self.hass.async_add_executor_job(_read)
+        return await async_token_from_configuration_yaml(self.hass)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

@@ -113,7 +113,11 @@ class SolarCubeApiRequestError(Exception):
 
 
 class SolarCubeApi:
-    """Lightweight wrapper around influxdb-client."""
+    """Read-only wrapper around influxdb-client.
+
+    Flux queries and the bucket list, nothing else: Home Assistant never writes to
+    InfluxDB, and tests/test_read_only.py keeps it that way.
+    """
 
     def __init__(self, url: str, token: str, org: str) -> None:
         self._client = influxdb_client.InfluxDBClient(

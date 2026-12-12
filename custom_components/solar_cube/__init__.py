@@ -13,6 +13,10 @@ from typing import Any
 import yaml
 
 from .api import SolarCubeApi
+from .config_flow import (
+    _async_validate_connection,
+    async_token_from_configuration_yaml,
+)
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
@@ -30,6 +34,7 @@ from .const import (
     DATA_LOVELACE_RETRY_SCHEDULED,
     DATA_RESTART_NOTIFICATION_SHOWN,
     DEFAULT_CONFIGURE_ENERGY_DASHBOARD,
+    DEFAULT_DATA_BUCKET,
     DEFAULT_IMPORT_DASHBOARDS,
     DEFAULT_REAPPLY_DASHBOARDS,
     DEFAULT_RUN_FRONTEND_INSTALLER,
@@ -150,6 +155,54 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+async def _async_sync_token_from_configuration_yaml(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Follow the InfluxDB token kept in configuration.yaml (influxdb_token).
+
+    On a Solar Cube device the boot script keeps a read-only token there and
+    writes a new one whenever it has to create one. The entry keeps the token it
+    was set up with, so without this it would hold on to an old, possibly
+    write-capable token. A different token is taken over only when it passes the
+    setup form's read check (a query on the data bucket); otherwise the current
+    one stays.
+    """
+
+    yaml_token = await async_token_from_configuration_yaml(hass)
+    config = {**entry.data, **entry.options}
+    if not yaml_token or yaml_token == (config.get(CONF_TOKEN) or "").strip():
+        return
+
+    if error := await _async_validate_connection(
+        hass,
+        url=config[CONF_URL],
+        token=yaml_token,
+        org=config[CONF_ORG],
+        bucket=config.get(CONF_DATA_BUCKET) or DEFAULT_DATA_BUCKET,
+    ):
+        LOGGER.warning(
+            "The InfluxDB token in configuration.yaml (influxdb_token) differs from "
+            "the one Solar Cube uses but failed validation (%s); keeping the "
+            "current token",
+            error,
+        )
+        return
+
+    # Replaced wherever the entry keeps a token, so that the old one does not
+    # stay in Home Assistant's storage. Runs before the update listener is
+    # registered, so the write does not reload the entry.
+    new_options = dict(entry.options)
+    if CONF_TOKEN in new_options:
+        new_options[CONF_TOKEN] = yaml_token
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_TOKEN: yaml_token}, options=new_options
+    )
+    LOGGER.info(
+        "Solar Cube now uses the InfluxDB token from configuration.yaml "
+        "(influxdb_token) instead of the one stored in its settings"
+    )
+
+
 TOOLS_DIR = Path(__file__).parent / "tools"
 # Everything that decides which cards are installed and how they are registered.
 FRONTEND_INSTALLER_FILES = ("install_frontend_deps.sh", "lovelace_resources.py")
@@ -225,6 +278,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Clear any previously-reported restart requirement. If we still need a restart
     # for this startup, we'll create the issue again.
     ir.async_delete_issue(hass, DOMAIN, ISSUE_RESTART_REQUIRED)
+
+    await _async_sync_token_from_configuration_yaml(hass, entry)
 
     # Options override entry.data so settings can be updated without removing the entry.
     config = {**entry.data, **entry.options}

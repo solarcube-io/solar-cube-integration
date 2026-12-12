@@ -4,6 +4,7 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 
 ## Features
 - Config-flow based setup for InfluxDB URL, token, organization, and bucket names.
+- [Read-only by design](#read-only-by-design): only reads InfluxDB, and a read-only token is all it needs.
 - Sensors for live power, voltages, accumulated energy, SoC, prices, controller metadata, and optimisation savings — all grouped under a single **Solar Cube** device.
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
@@ -13,6 +14,33 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 ## Compatibility
 - Requires Home Assistant Core 2026.1.3 or newer, with frontend 20260107.2 or
   newer. The test suite runs against exactly that core version.
+
+## Read-only by design
+
+Home Assistant only reads. The integration runs Flux queries on InfluxDB (the
+data, agents and profile buckets) and lists the buckets to check its settings.
+It never writes to InfluxDB, and it sends nothing to OpenEMS or hems_agent: it
+sees both only through the data they write to InfluxDB. `tests/test_read_only.py`
+fails if the package uses any InfluxDB write, delete or admin API, a Flux
+function that writes, or an HTTP request to OpenEMS or hems_agent.
+
+So the token it gets should be a read-only one, and InfluxDB then refuses any
+write by itself. On a Solar Cube device the boot script keeps such a token in
+`configuration.yaml` as `influxdb_token` (description `sc-read-only`, read access
+to the organization's buckets and nothing else):
+
+- the setup form uses it when the token field is left empty;
+- at every start the integration compares it with the token in its settings.
+  When they differ and the one in `configuration.yaml` passes the setup form's
+  read check (a query on the data bucket), the integration switches to it and
+  says so in the log at info level, without the token. A token that fails the
+  check is ignored with a warning and the current one stays.
+
+Elsewhere, create a read-only token for Home Assistant yourself, for example:
+
+```bash
+influx auth create --org solarcube --read-buckets --description home-assistant
+```
 
 ## Installation (HACS)
 
@@ -25,7 +53,7 @@ Install via HACS (recommended — now included in the official HACS store):
 3. Restart Home Assistant if prompted.
 4. In **Settings → Devices & Services**, add the **Solar Cube** integration and provide:
    - InfluxDB URL (default: `http://influxdb2:8086`)
-   - Token (optional if `influxdb_token` is set in `configuration.yaml`)
+   - Token (optional if `influxdb_token` is set in `configuration.yaml`; a [read-only token](#read-only-by-design) is enough)
    - Organization (default: `solarcube`)
    - Buckets (defaults: `db` for live data, `agents` for forecasts/actions)
 
