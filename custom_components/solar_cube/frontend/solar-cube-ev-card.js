@@ -524,9 +524,9 @@ class SolarCubeEvCard extends HTMLElement {
             </div>
           </div>
         </div>
-        <div class="status ${tone}">${escapeHtml(this._format(status))}</div>
+        <div class="status ${tone}">${this._historyLink(r.status, this._format(status))}</div>
         <div class="sub">${[
-          connectedText ? escapeHtml(connectedText) : "",
+          connectedText ? this._historyLink(r.vehicle_connected, connectedText) : "",
           problem?.state === "on" ? `<span class="bad">${escapeHtml(t.problem)}</span>` : "",
         ].filter(Boolean).join(" · ")}</div>
         <div class="row split">
@@ -727,6 +727,12 @@ class SolarCubeEvCard extends HTMLElement {
   }
 
   /* Tapping a run of the plan bar selects it (again: deselects). */
+  /* A value that opens Home Assistant's dialog with the history of its entity. */
+  _historyLink(entityId, text) {
+    if (!entityId) return escapeHtml(text);
+    return `<span class="clickable" data-entity="${escapeHtml(entityId)}" title="${escapeHtml(this._t.history)}">${escapeHtml(text)}</span>`;
+  }
+
   _onClick(event) {
     const path = event.composedPath();
     // A value with an entity: Home Assistant's dialog with its history.
