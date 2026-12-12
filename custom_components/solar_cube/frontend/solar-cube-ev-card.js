@@ -44,6 +44,9 @@ const TEXTS = {
     chargeNowUntil: "Full power now, until",
     nextWindow: "Next full-power charging window",
     noWindow: "No full-power charging window in the next 24 h",
+    noWindowShort: "none in 24 h",
+    planHint: "Tap the bar for the times",
+    unknownLevel: "no plan",
     levels: ["no", "rather not", "rather yes", "yes"],
     reasons: {
       pv_surplus: "PV surplus",
@@ -52,7 +55,7 @@ const TEXTS = {
       peak_price: "peak price",
       battery_would_cover: "the home battery would cover it",
       // Bit 32 is "not needed"; the integration names it after the heat pump.
-      no_heating_demand: "charging for this day is planned in other hours",
+      no_heating_demand: "charging for this day in other hours",
       comfort: "comfort",
       fallback_prices: "fallback prices",
       battery_export: "the battery exports to the grid",
@@ -93,6 +96,9 @@ const TEXTS = {
     chargeNowUntil: "Pełna moc teraz, do",
     nextWindow: "Następne okno ładowania z pełną mocą",
     noWindow: "Brak okna ładowania z pełną mocą w ciągu 24 h",
+    noWindowShort: "brak w 24 h",
+    planHint: "Kliknij pasek, aby zobaczyć godziny",
+    unknownLevel: "brak planu",
     levels: ["nie", "raczej nie", "raczej tak", "tak"],
     reasons: {
       pv_surplus: "nadwyżka PV",
@@ -101,7 +107,7 @@ const TEXTS = {
       peak_price: "wysoka cena",
       battery_would_cover: "pokryłaby to bateria domowa",
       // Bit 32 to "niepotrzebne"; integracja nazywa go od pompy ciepła.
-      no_heating_demand: "ładowanie w tej dobie zaplanowane w innych godzinach",
+      no_heating_demand: "ładowanie w tej dobie w innych godzinach",
       comfort: "komfort",
       fallback_prices: "ceny zastępcze",
       battery_export: "bateria oddaje do sieci",
@@ -124,9 +130,10 @@ const FLOW_THRESHOLD_W = 30;
 // Animations restart whenever the card re-renders; every one of them repeats
 // within this period, so a delay taken from the clock keeps them running smoothly.
 const ANIMATION_PERIOD_MS = 1600;
-// The EMS card shows the planned EV advice at these hours from now (the sensor's
-// "upcoming" reaches 24 h).
-const SCHEDULE_POINTS_H = [0, 3, 6, 12];
+// The plan bar of the EMS card: 24 h from now (the sensor's "upcoming" reaches
+// that far), marked at these hours.
+const PLAN_HORIZON_H = 24;
+const PLAN_TICKS_H = [0, 3, 6, 12, 24];
 const HOUR_MS = 3600 * 1000;
 
 function num(stateObj) {
@@ -481,7 +488,11 @@ class SolarCubeEvCard extends HTMLElement {
     // The plan's charging window only concerns a charger Solar Cube controls.
     const managed = smart && smart.state !== "not_managed";
     // Times only for a charger Solar Cube controls and with a vehicle plugged in.
-    const times = managed && plugged ? chargeWindow : { start: "—", stop: "—" };
+    const times = !managed || !plugged
+      ? { start: "—", stop: "—" }
+      : chargeWindow.start === "--:--"
+        ? { start: t.noWindowShort, stop: t.noWindowShort }
+        : chargeWindow;
     const targetText = target !== null && target !== undefined && managed
       ? ` <span class="label">· ${escapeHtml(t.target)} ${escapeHtml(this._powerText(Number(target)))}</span>`
       : "";
@@ -630,19 +641,7 @@ class SolarCubeEvCard extends HTMLElement {
         ? `${escapeHtml(t.chargeNowUntil)} <b>${escapeHtml(chargeWindow.stop)}</b>`
         : `${escapeHtml(t.nextWindow)} <b>${escapeHtml(chargeWindow.start)}–${escapeHtml(chargeWindow.stop)}</b>`;
 
-    const now = Date.now();
-    const points = SCHEDULE_POINTS_H.map((hours) => {
-      const time = now + hours * HOUR_MS;
-      const value = this._levelAt(upcoming, time);
-      const name = value === null ? "—" : t.levels[value];
-      const when = hours === 0 ? t.now : `+${hours} h`;
-      return `
-        <div class="point l${value ?? "x"}">
-          <i></i>
-          <span class="point-when">${escapeHtml(when)}${hours === 0 ? "" : ` <span class="point-time">${escapeHtml(this._time(time))}</span>`}</span>
-          <span class="point-level">${escapeHtml(name)}</span>
-        </div>`;
-    }).join("");
+    const plan = this._planBar(upcoming);
     return `
       <section class="column site">
         <div class="top"><div class="name">${escapeHtml(t.ems)}</div></div>
@@ -655,11 +654,74 @@ class SolarCubeEvCard extends HTMLElement {
             <div class="ems-window">${windowText}</div>
           </div>
         </div>
-        <div class="ems-plan">
-          <div class="label">${escapeHtml(t.schedule)}</div>
-          <div class="points">${points}</div>
-        </div>
+        ${plan}
       </section>`;
+  }
+
+  /* The plan's EV advice for the next 24 h as one bar: the runs of 15-minute slots
+   * of one level side by side, coloured by the level. Tapping a run shows its
+   * start, end and level below the bar. */
+  _planBar(upcoming) {
+    const t = this._t;
+    const now = Date.now();
+    const end = now + PLAN_HORIZON_H * HOUR_MS;
+    const named = (value) => (Number.isInteger(value) && t.levels[value] !== undefined ? value : null);
+    const runs = [];
+    let cursor = now;
+    const push = (from, to, value) => {
+      if (to <= from) return;
+      const last = runs[runs.length - 1];
+      if (last && last.level === value && last.to === from) last.to = to;
+      else runs.push({ from, to, level: value });
+    };
+    for (const run of upcoming) {
+      const from = Math.max(Date.parse(run.start), now);
+      const to = Math.min(Date.parse(run.end), end);
+      if (!(to > from)) continue;
+      push(cursor, from, null); // a gap in the plan
+      push(from, to, named(run.level));
+      cursor = Math.max(cursor, to);
+    }
+    push(cursor, end, null);
+    const selected = this._selectedRun && this._selectedRun.to > now ? this._selectedRun : null;
+    const segments = runs
+      .map((run) => {
+        const isSelected = selected && selected.from === run.from && selected.to === run.to;
+        return `<span class="slot l${run.level ?? "x"}${isSelected ? " selected" : ""}" style="flex:${run.to - run.from}"`
+          + ` data-from="${run.from}" data-to="${run.to}" data-level="${run.level ?? ""}"></span>`;
+      })
+      .join("");
+    const ticks = PLAN_TICKS_H.map((hours) => {
+      const position = (hours / PLAN_HORIZON_H) * 100;
+      const edge = hours === 0 ? " first" : hours === PLAN_HORIZON_H ? " last" : "";
+      return `<span class="tick${edge}" style="left:${position}%">${escapeHtml(hours === 0 ? t.now : `+${hours} h`)}</span>`;
+    }).join("");
+    const legend = t.levels.map((name, index) => `<span><i class="slot l${index}"></i>${escapeHtml(name)}</span>`).join("");
+    const detail = selected
+      ? `<b>${escapeHtml(this._time(Math.max(selected.from, now)))}–${escapeHtml(this._time(selected.to))}</b>`
+        + ` · ${escapeHtml(selected.level === null ? t.unknownLevel : t.levels[selected.level])}`
+      : `<span class="hint">${escapeHtml(t.planHint)}</span>`;
+    return `
+      <div class="ems-plan">
+        <div class="ems-plan-head"><span class="label">${escapeHtml(t.schedule)}</span><span class="levels">${legend}</span></div>
+        <div class="strip">${segments}</div>
+        <div class="ticks">${ticks}</div>
+        <div class="plan-detail">${detail}</div>
+      </div>`;
+  }
+
+  /* Tapping a run of the plan bar selects it (again: deselects). */
+  _onClick(event) {
+    const slot = event.composedPath().find((element) => element.classList?.contains("slot") && element.dataset?.from);
+    if (!slot) return;
+    const run = {
+      from: Number(slot.dataset.from),
+      to: Number(slot.dataset.to),
+      level: slot.dataset.level === "" ? null : Number(slot.dataset.level),
+    };
+    const same = this._selectedRun && this._selectedRun.from === run.from && this._selectedRun.to === run.to;
+    this._selectedRun = same ? null : run;
+    this._render();
   }
 
   /* The house load now, where it comes from (PV, battery, grid) and today's energy. */
@@ -700,7 +762,10 @@ class SolarCubeEvCard extends HTMLElement {
 
   _render() {
     if (!this._hass || !this._config) return;
-    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+    }
     const { chargers, keys } = this._discover();
     const chargeWindow = this._window(keys);
     // Top row: grid, EMS, house; the chargers below, one per column.
@@ -794,16 +859,25 @@ const STYLE = `
   .ems-window { font-size: 0.85em; }
   .ems-window b { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ems-plan { border-top: 1px solid var(--divider-color); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
-  .points { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .point { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-  .point i { display: block; height: 6px; border-radius: 3px; background: var(--sc-ok); }
-  .point.l0 i, .point.lx i { background: var(--sc-face-3); }
-  .point.l1 i { opacity: 0.35; }
-  .point.l2 i { opacity: 0.7; }
-  .point-when { font-size: 0.75em; color: var(--secondary-text-color); white-space: nowrap; }
-  .point-time { opacity: 0.8; }
-  .point-level { font-size: 0.85em; font-weight: 600; }
-  .point.l0 .point-level, .point.lx .point-level { color: var(--secondary-text-color); font-weight: 400; }
+  .ems-plan-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .levels { display: flex; gap: 8px; font-size: 0.75em; color: var(--secondary-text-color); }
+  .levels span { display: inline-flex; align-items: center; gap: 3px; }
+  .levels i { display: inline-block; width: 10px; height: 8px; border-radius: 2px; }
+  .strip { display: flex; height: 14px; border-radius: 7px; overflow: hidden; border: 1px solid var(--sc-border); }
+  .strip .slot { cursor: pointer; }
+  .strip .slot.selected { box-shadow: inset 0 0 0 2px var(--primary-text-color); }
+  .slot { background: var(--sc-ok); }
+  .slot.l0 { background: var(--sc-face-3); }
+  .slot.l1 { background: color-mix(in srgb, var(--sc-ok) 35%, transparent); }
+  .slot.l2 { background: color-mix(in srgb, var(--sc-ok) 70%, transparent); }
+  .slot.lx { background: transparent; }
+  .ticks { position: relative; height: 1.2em; font-size: 0.72em; color: var(--secondary-text-color); }
+  .tick { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+  .tick.first { transform: none; }
+  .tick.last { transform: translateX(-100%); }
+  .plan-detail { font-size: 0.85em; min-height: 1.2em; }
+  .plan-detail b { font-variant-numeric: tabular-nums; }
+  .plan-detail .hint { color: var(--secondary-text-color); font-size: 0.9em; }
 
   .illu { display: block; overflow: visible; filter: var(--sc-glow); }
   .illu .face { fill: var(--sc-face); stroke: var(--sc-line); stroke-width: 1.1; stroke-linejoin: round; }
