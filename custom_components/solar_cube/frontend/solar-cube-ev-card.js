@@ -45,6 +45,7 @@ const TEXTS = {
     nextWindow: "Next full-power charging window",
     noWindow: "No full-power charging window in the next 24 h",
     soon: "soon",
+    history: "Show the history",
     over24h: "over 24 h ago",
     perCharge: (total) => `at ~${total} kWh a charge`,
     sinceStart: "Energy since the charge started",
@@ -100,6 +101,7 @@ const TEXTS = {
     nextWindow: "Następne okno ładowania z pełną mocą",
     noWindow: "Brak okna ładowania z pełną mocą w ciągu 24 h",
     soon: "wkrótce",
+    history: "Pokaż historię",
     over24h: "ponad 24 h temu",
     perCharge: (total) => `przy ~${total} kWh na ładowanie`,
     sinceStart: "Energia od startu ładowania",
@@ -517,8 +519,8 @@ class SolarCubeEvCard extends HTMLElement {
           <div class="art-box">
             ${chargerScene(tone, plugged)}
             <div class="readout${watts ? " active" : ""}">
-              <div class="big-power">${power.value}<span class="unit">${power.unit}</span></div>
-              <div class="big-power">${current === null ? "--" : current.toFixed(1)}<span class="unit">A</span></div>
+              <div class="big-power clickable" data-entity="${escapeHtml(r.power || "")}" title="${escapeHtml(t.history)}">${power.value}<span class="unit">${power.unit}</span></div>
+              <div class="big-power clickable" data-entity="${escapeHtml(r.current || "")}" title="${escapeHtml(t.history)}">${current === null ? "--" : current.toFixed(1)}<span class="unit">A</span></div>
             </div>
           </div>
         </div>
@@ -726,7 +728,18 @@ class SolarCubeEvCard extends HTMLElement {
 
   /* Tapping a run of the plan bar selects it (again: deselects). */
   _onClick(event) {
-    const slot = event.composedPath().find((element) => element.classList?.contains("slot") && element.dataset?.from);
+    const path = event.composedPath();
+    // A value with an entity: Home Assistant's dialog with its history.
+    const value = path.find((element) => element.dataset?.entity);
+    if (value) {
+      this.dispatchEvent(new CustomEvent("hass-more-info", {
+        detail: { entityId: value.dataset.entity },
+        bubbles: true,
+        composed: true,
+      }));
+      return;
+    }
+    const slot = path.find((element) => element.classList?.contains("slot") && element.dataset?.from);
     if (!slot) return;
     const run = {
       from: Number(slot.dataset.from),
@@ -833,6 +846,8 @@ const STYLE = `
   .readout { position: absolute; left: 42%; right: 0; top: 2%; text-align: center; color: var(--secondary-text-color); }
   .readout.active { color: var(--primary-text-color); }
   .readout .big-power { line-height: 1.05; }
+  .clickable { cursor: pointer; }
+  .clickable:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
   .status { text-align: center; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.15em; }
   .status.charging { color: var(--sc-ok); }
   .status.connected { color: var(--sc-info); }
