@@ -46,7 +46,7 @@ async def _async_start_flow(
 ) -> None:
     try:
         result = await hass.config_entries.flow.async_init(domain, context=context, data=data)
-    except Exception:  # noqa: BLE001 - another integration's flow must not stop Solar Cube
+    except Exception:  # another integration's flow must not stop Solar Cube
         LOGGER.warning("Could not add the %s integration", domain, exc_info=True)
         return
     if result.get("type") != "create_entry":
