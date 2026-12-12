@@ -9,7 +9,8 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
 - [Flexible-load advice](#flexible-load-advice) for EV charging, heating and hot water, ready for automations.
-- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards.
+- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards, including the optional [EV and HVAC panels](#optional-panels).
+- An energy flow card (`custom:solar-cube-energy-sankey-card`) on the main panel: where the energy of the selected period came from and where it went, EV charging included.
 
 ## Compatibility
 - Requires Home Assistant Core 2026.1.3 or newer, with frontend 20260107.2 or
@@ -64,10 +65,10 @@ Install via HACS (recommended — now included in the official HACS store):
    - Organization (default: `solarcube`)
    - Buckets (defaults: `db` for live data, `agents` for forecasts/actions)
 
-5. Add Local Calendar (optional, required for bundled automations):
+5. Local Calendar and weather: with **Import dashboards** on, the integration adds the local calendar `solar_cube` (the bundled MeteoAlarm automation writes its warnings there, one event per alert) and the Met.no weather for the home location (`weather.forecast_home`, used by the main dashboard) where they are missing. Without the dashboard import, add them yourself:
 
 	- Go to *Settings → Devices & Services → Add Integration* and select **Local Calendar**.
-	- Create a calendar with the name "solar_cube" (recommended). The included automation uses `calendar.solar_cube` to create events; without this calendar the automation will not be able to create calendar events.
+	- Create a calendar with the name "solar_cube". The included automation uses `calendar.solar_cube` to create events; without this calendar the automation will not be able to create calendar events.
 
 6. The integration will create the sensors automatically. By default it also imports the bundled dashboards as editable Lovelace Storage dashboards. If you prefer to manage dashboards manually, disable **Import dashboards** in the setup form.
 7. Dashboard custom cards are downloaded automatically so the dashboards work out of the box — see the note below.
@@ -101,7 +102,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.1 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.4.1`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.0`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
@@ -118,11 +119,12 @@ Solar Cube HEMS plans, per 15-minute slot, whether a flexible load should run (`
 
 | Entity | State | Attributes |
 | --- | --- | --- |
-| `sensor.solar_cube_<load>_advice` | `certainly_not`, `rather_not`, `rather_yes`, `certainly_yes` | `level` (0–3), `reasons`, `next_change`, `next_level`, `upcoming` |
+| `sensor.solar_cube_<load>_advice` | `certainly_not`, `rather_not`, `rather_yes`, `certainly_yes` | `level` (0–3), `reasons`, `next_change`, `next_level`, `upcoming`, `level_since` |
 | `binary_sensor.solar_cube_<load>_recommended` | `on` from `rather_yes` (level ≥ 2) | `next_change` (when it next turns on or off) |
 | `sensor.solar_cube_<load>_cost_per_kwh` | the plan's cost of the load's energy in this slot, per kWh; unknown with fallback prices | — |
 
-- `reasons` lists the decoded reason bits: `pv_surplus`, `cheap`, `grid_limit`, `peak_price`, `battery_would_cover`, `no_heating_demand`, `comfort`, `fallback_prices`.
+- `reasons` lists the decoded reason bits: `pv_surplus`, `cheap`, `grid_limit`, `peak_price`, `battery_would_cover`, `no_heating_demand`, `comfort`, `fallback_prices`, `battery_export`, `planned`, `battery_grid_charge`, `min_off_time`, `fast_charging`.
+- `level_since` is when the level in progress began (the plan is read up to 12 h back), e.g. the start of a charging window under way.
 - `upcoming` covers the next 24 h, one entry per run of equal levels: `{start, end, level}`. It is not recorded in the history database.
 - A binary consumer (charger, boiler relay) follows the `recommended` binary sensor. A heat pump with SG Ready maps the level to states 1–4: 0 blocked, 1 normal, 2 recommended on, 3 forced on.
 
@@ -138,6 +140,18 @@ automation:
         target:
           entity_id: switch.boiler
 ```
+
+## Optional panels
+
+Two dashboards are off by default and can be ticked in the setup form or later in the integration's options. Unticking one removes the dashboard again, if the integration created it. Both are display only: nothing is written to the chargers or heating devices.
+
+- **Solar Cube EV** (`dashboard_ev`): the grid connection with its phases, the Solar Cube EMS with hems_agent's EV charging advice and plan, the house load, and up to three chargers (power, current, status, charging start and estimated end). Each OpenEMS charger becomes a device with its own entities as soon as it appears. Related options:
+  - `ev_chargers_in_grid_meter`: whether the grid meter measures the chargers (automatic from the site profile, yes or no). Where it does not, the panel and the energy flow card add the chargers to the grid connection.
+  - `ev_phase_limit_a`: the grid current per phase in A (0 = from the grid connection power in the profile).
+  - `ev_charge_energy_kwh`: the energy of one charge of the car (0 = from the Solar Cube plan).
+- **Solar Cube HVAC** (`dashboard_hvac`): the same top row with the heating and hot water advice, then one card per heating device OpenEMS has: heat pumps and air conditioners, hot water cylinders and fuel boilers, found by their channels. `hvac_heat_pump_type` and `hvac_heating_system` label them when the channels and the profile do not say.
+
+The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`) and the energy flow card are served by the integration itself, so they need no download.
 
 ## Installing without HACS
 
