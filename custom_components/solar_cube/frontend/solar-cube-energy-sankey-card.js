@@ -117,7 +117,11 @@ const SINKS = ["battery", "ev", "home", "grid"];
 const HOURLY_MAX_DAYS = 35;
 // While the period includes now, the values are read again this often
 const LIVE_REFRESH_MS = 5 * 60 * 1000;
-const COLLECTION_WAIT_MS = 15 * 1000;
+// The energy collection is looked for (it may come later than the card) and its
+// period compared this often
+const WATCH_MS = 1000;
+// Without a collection after this long, the card shows today and keeps looking
+const COLLECTION_GRACE_MS = 3000;
 
 const num = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
 
@@ -304,7 +308,7 @@ const CardBase = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 
 class SolarCubeEnergySankeyCard extends CardBase {
   setConfig(config) {
-    this._config = { height: 340, collection_key: "energy", ...(config || {}) };
+    this._config = { height: 340, ...(config || {}) };
     this._view = "chart";
   }
 
@@ -336,7 +340,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
   disconnectedCallback() {
     this._unsubscribe?.();
     this._unsubscribe = undefined;
-    window.clearTimeout(this._waitTimer);
+    this._subscribed = undefined;
+    window.clearInterval(this._watchTimer);
+    this._watchTimer = undefined;
     window.clearInterval(this._liveTimer);
     this._liveTimer = undefined;
     this._resize?.disconnect();
@@ -384,35 +390,68 @@ class SolarCubeEnergySankeyCard extends CardBase {
     return ids;
   }
 
-  /* Follow the period of the energy collection; without one, today. */
+  /* The energy collection the dashboard's date selector sets the period on. Home
+   * Assistant keeps one per dashboard (_energy_<panel url>), or under the key the
+   * selector was given (collection_key); _energy is the default one. */
+  _collection() {
+    const connection = this._hass?.connection;
+    if (!connection) return null;
+    const keys = [];
+    if (this._config?.collection_key) keys.push(`_${this._config.collection_key}`);
+    if (this._hass.panelUrl) keys.push(`_energy_${this._hass.panelUrl}`);
+    keys.push("_energy");
+    for (const key of keys) {
+      const collection = connection[key];
+      if (collection && typeof collection.subscribe === "function") return collection;
+    }
+    return null;
+  }
+
+  /* Follow the period of the energy collection: subscribed to it, and its start and
+   * end compared every second (a selector sets them before the collection has
+   * fetched anything, and the collection may only come after the card). Without a
+   * collection: today, while still looking for one. */
   _connect() {
     if (this._connected || !this._hass) return;
     this._connected = true;
-    const key = `_${this._config?.collection_key || "energy"}`;
-    const started = Date.now();
-    const attempt = () => {
-      if (!this._connected) return;
-      const collection = this._hass?.connection?.[key];
-      if (collection && typeof collection.subscribe === "function") {
-        this._unsubscribe = collection.subscribe((data) => {
-          this._setPeriod(data?.start, data?.end);
-        });
-        return;
-      }
-      if (Date.now() - started > COLLECTION_WAIT_MS) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        this._setPeriod(today, undefined);
-        return;
-      }
-      this._waitTimer = window.setTimeout(attempt, 500);
-    };
-    attempt();
+    this._connectedAt = Date.now();
+    this._watch();
+    this._watchTimer = window.setInterval(() => this._watch(), WATCH_MS);
   }
 
-  _setPeriod(start, end) {
+  _watch() {
+    if (!this._connected) return;
+    const collection = this._collection();
+    if (collection && collection !== this._subscribed) {
+      this._unsubscribe?.();
+      const unsubscribe = collection.subscribe((data) => {
+        this._setPeriod(data?.start || collection.start, data?.end || collection.end);
+      });
+      this._unsubscribe = typeof unsubscribe === "function" ? unsubscribe : undefined;
+      this._subscribed = collection;
+    }
+    if (collection?.start instanceof Date) {
+      this._setPeriod(collection.start, collection.end instanceof Date ? collection.end : undefined);
+    } else if (!this._period && Date.now() - this._connectedAt > COLLECTION_GRACE_MS) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      this._setPeriod(today, undefined, true);
+    }
+  }
+
+  /* A new period: read its statistics. The same period again changes nothing, except
+   * that a period found without a collection gives way to the collection's. */
+  _setPeriod(start, end, fallback = false) {
     if (!start) return;
-    this._period = { start: new Date(start), end: end ? new Date(end) : undefined };
+    const next = { start: new Date(start), end: end ? new Date(end) : undefined, fallback };
+    const same = this._period
+      && this._period.start.getTime() === next.start.getTime()
+      && (this._period.end?.getTime() ?? null) === (next.end?.getTime() ?? null);
+    if (same && (this._period.fallback === fallback || !fallback)) {
+      this._period.fallback = this._period.fallback && fallback;
+      return;
+    }
+    this._period = next;
     window.clearInterval(this._liveTimer);
     this._liveTimer = undefined;
     if (!this._period.end || this._period.end.getTime() > Date.now()) {
