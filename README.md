@@ -26,15 +26,20 @@ function that writes, or an HTTP request to OpenEMS or hems_agent.
 
 So the token it gets should be a read-only one, and InfluxDB then refuses any
 write by itself. On a Solar Cube device the boot script keeps such a token in
-`configuration.yaml` as `influxdb_token` (description `sc-read-only`, read access
-to the organization's buckets and nothing else):
+`configuration.yaml` as `influxdb_read_only_token` (description `sc-read-only`,
+read access to the buckets Home Assistant reads and nothing else), and the same
+token as `influxdb_token`:
 
-- the setup form uses it when the token field is left empty;
-- at every start the integration compares it with the token in its settings.
-  When they differ and the one in `configuration.yaml` passes the setup form's
-  read check (a query on the data bucket), the integration switches to it and
-  says so in the log at info level, without the token. A token that fails the
-  check is ignored with a warning and the current one stays.
+- the setup form uses it when the token field is left empty
+  (`influxdb_read_only_token`, or else `influxdb_token`);
+- at every start the integration compares `influxdb_read_only_token` with the
+  token in its settings. When they differ and the one in `configuration.yaml`
+  passes the setup form's read check (a query on the data bucket), the
+  integration switches to it and says so in the log at info level, without the
+  token. A token that fails the check is ignored with a warning and the current
+  one stays. Without that key nothing changes. `influxdb_token` is never
+  followed: on a device whose boot script predates the read-only token it still
+  holds an all-access one.
 
 Elsewhere, create a read-only token for Home Assistant yourself, for example:
 

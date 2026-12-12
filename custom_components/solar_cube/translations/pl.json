@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Konfiguracja Solar Cube",
-        "description": "Połącz Home Assistant z Solar Cube HEMS przez InfluxDB 2.x. Home Assistant tylko odczytuje dane, więc wystarczy token tylko do odczytu. Zostaw pole tokenu puste, aby użyć influxdb_token z configuration.yaml.",
+        "description": "Połącz Home Assistant z Solar Cube HEMS przez InfluxDB 2.x. Home Assistant tylko odczytuje dane, więc wystarczy token tylko do odczytu. Zostaw pole tokenu puste, aby użyć tokenu z configuration.yaml (influxdb_read_only_token, a bez niego influxdb_token).",
         "data": {
           "name": "Nazwa",
           "url": "Adres URL InfluxDB",

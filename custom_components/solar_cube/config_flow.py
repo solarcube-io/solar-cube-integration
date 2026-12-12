@@ -73,11 +73,21 @@ async def _async_validate_connection(
     return None
 
 
-async def async_token_from_configuration_yaml(hass: Any) -> str:
-    """Load influxdb_token from configuration.yaml (best-effort, "" if none).
+# The InfluxDB tokens the Solar Cube boot script keeps in configuration.yaml.
+# Only the read-only one is followed at every start: on a device whose boot script
+# predates it, influxdb_token still holds an all-access token.
+# S105: these are key names, not credentials.
+YAML_READ_ONLY_TOKEN_KEY = "influxdb_read_only_token"  # noqa: S105
+YAML_TOKEN_KEY = "influxdb_token"  # noqa: S105
 
-    On a Solar Cube device the boot script keeps a read-only InfluxDB token
-    there: the setup form offers it, and every start follows it (see
+
+async def async_token_from_configuration_yaml(
+    hass: Any, key: str = YAML_TOKEN_KEY
+) -> str:
+    """Load a top-level token from configuration.yaml (best-effort, "" if none).
+
+    The setup form offers the read-only token, or else influxdb_token; every
+    start follows the read-only one only (see
     ``_async_sync_token_from_configuration_yaml`` in ``__init__``).
     """
 
@@ -95,7 +105,7 @@ async def async_token_from_configuration_yaml(hass: Any) -> str:
         if not isinstance(data, dict):
             return ""
 
-        token = data.get("influxdb_token")
+        token = data.get(key)
         return token.strip() if isinstance(token, str) else ""
 
     return await hass.async_add_executor_job(_read)
@@ -109,9 +119,11 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     _reauth_entry: ConfigEntry | None = None
 
     async def _async_token_from_configuration_yaml(self) -> str:
-        """Load influxdb_token from configuration.yaml (best-effort)."""
+        """The read-only token from configuration.yaml, or else influxdb_token."""
 
-        return await async_token_from_configuration_yaml(self.hass)
+        return await async_token_from_configuration_yaml(
+            self.hass, YAML_READ_ONLY_TOKEN_KEY
+        ) or await async_token_from_configuration_yaml(self.hass, YAML_TOKEN_KEY)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

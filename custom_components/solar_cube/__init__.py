@@ -14,6 +14,7 @@ import yaml
 
 from .api import SolarCubeApi
 from .config_flow import (
+    YAML_READ_ONLY_TOKEN_KEY,
     _async_validate_connection,
     async_token_from_configuration_yaml,
 )
@@ -158,17 +159,22 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def _async_sync_token_from_configuration_yaml(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> None:
-    """Follow the InfluxDB token kept in configuration.yaml (influxdb_token).
+    """Follow the read-only InfluxDB token in configuration.yaml.
 
-    On a Solar Cube device the boot script keeps a read-only token there and
-    writes a new one whenever it has to create one. The entry keeps the token it
-    was set up with, so without this it would hold on to an old, possibly
-    write-capable token. A different token is taken over only when it passes the
-    setup form's read check (a query on the data bucket); otherwise the current
-    one stays.
+    On a Solar Cube device the boot script keeps a read-only token there as
+    influxdb_read_only_token and writes a new one whenever it has to create one.
+    The entry keeps the token it was set up with, so without this it would hold
+    on to an old, possibly write-capable token. Only that key is followed, never
+    influxdb_token: on a device whose boot script predates the read-only token,
+    influxdb_token still holds an all-access one. Without the key nothing
+    changes. A different token is taken over only when it passes the setup
+    form's read check (a query on the data bucket); otherwise the current one
+    stays.
     """
 
-    yaml_token = await async_token_from_configuration_yaml(hass)
+    yaml_token = await async_token_from_configuration_yaml(
+        hass, YAML_READ_ONLY_TOKEN_KEY
+    )
     config = {**entry.data, **entry.options}
     if not yaml_token or yaml_token == (config.get(CONF_TOKEN) or "").strip():
         return
@@ -181,9 +187,9 @@ async def _async_sync_token_from_configuration_yaml(
         bucket=config.get(CONF_DATA_BUCKET) or DEFAULT_DATA_BUCKET,
     ):
         LOGGER.warning(
-            "The InfluxDB token in configuration.yaml (influxdb_token) differs from "
-            "the one Solar Cube uses but failed validation (%s); keeping the "
-            "current token",
+            "The read-only InfluxDB token in configuration.yaml "
+            "(influxdb_read_only_token) differs from the one Solar Cube uses but "
+            "failed validation (%s); keeping the current token",
             error,
         )
         return
@@ -198,8 +204,8 @@ async def _async_sync_token_from_configuration_yaml(
         entry, data={**entry.data, CONF_TOKEN: yaml_token}, options=new_options
     )
     LOGGER.info(
-        "Solar Cube now uses the InfluxDB token from configuration.yaml "
-        "(influxdb_token) instead of the one stored in its settings"
+        "Solar Cube now uses the read-only InfluxDB token from configuration.yaml "
+        "(influxdb_read_only_token) instead of the one stored in its settings"
     )
 
 

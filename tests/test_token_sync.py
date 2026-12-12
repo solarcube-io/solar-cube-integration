@@ -1,4 +1,9 @@
-"""The entry follows the read-only InfluxDB token kept in configuration.yaml."""
+"""The entry follows the read-only InfluxDB token kept in configuration.yaml.
+
+Only ``influxdb_read_only_token`` is followed. ``influxdb_token`` is never: on a
+device whose boot script predates the read-only token it still holds an
+all-access one.
+"""
 from __future__ import annotations
 
 import logging
@@ -13,6 +18,9 @@ from custom_components.solar_cube.api import (
     SolarCubeApiRequestError,
 )
 from custom_components.solar_cube.config_flow import (
+    YAML_READ_ONLY_TOKEN_KEY,
+    YAML_TOKEN_KEY,
+    SolarCubeConfigFlow,
     async_token_from_configuration_yaml,
 )
 from custom_components.solar_cube.const import (
@@ -32,6 +40,7 @@ from homeassistant.core import HomeAssistant
 
 OLD_TOKEN = "old-token-entered-at-setup"
 READ_ONLY_TOKEN = "read-only-token-from-boot"
+ALL_ACCESS_TOKEN = "all-access-token-from-an-older-boot"
 
 ENTRY_DATA = {
     CONF_NAME: "Solar Cube",
@@ -45,7 +54,7 @@ ENTRY_DATA = {
     CONF_RUN_FRONTEND_INSTALLER: False,
 }
 
-# The shape of the file on a device: includes, a secret and the token key.
+# The shape of the file on a device: includes, a secret and the token keys.
 CONFIGURATION_YAML = """\
 default_config:
 
@@ -54,7 +63,7 @@ automation: !include automations.yaml
 recorder:
   db_url: !secret db_url
 
-influxdb_token: {token}
+{keys}
 """
 
 
@@ -66,10 +75,19 @@ def config_dir(hass: HomeAssistant, tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _write_token(config_dir: Path, token: str) -> None:
+def _write_yaml(config_dir: Path, **keys: str) -> None:
+    """configuration.yaml with these top-level keys (values as YAML text)."""
     (config_dir / "configuration.yaml").write_text(
-        CONFIGURATION_YAML.format(token=token), encoding="utf-8"
+        CONFIGURATION_YAML.format(
+            keys="\n".join(f"{key}: {value}" for key, value in keys.items())
+        ),
+        encoding="utf-8",
     )
+
+
+def _write_new_boot_yaml(config_dir: Path, token: str = READ_ONLY_TOKEN) -> None:
+    """What the current boot script writes: the read-only token in both keys."""
+    _write_yaml(config_dir, **{YAML_READ_ONLY_TOKEN_KEY: token, YAML_TOKEN_KEY: token})
 
 
 @pytest.fixture
@@ -116,10 +134,10 @@ async def _setup(
 
 
 class TestTokenSync:
-    async def test_a_new_token_replaces_the_stored_one(
+    async def test_a_new_read_only_token_replaces_the_stored_one(
         self, hass, config_dir, mock_api, validation_api, caplog
     ) -> None:
-        _write_token(config_dir, READ_ONLY_TOKEN)
+        _write_new_boot_yaml(config_dir)
         caplog.set_level(logging.INFO, logger="custom_components.solar_cube")
 
         entry = await _setup(hass)
@@ -134,15 +152,46 @@ class TestTokenSync:
         # The entry runs with it right away, and the write did not reload it.
         assert mock_api.call_count == 1
         assert mock_api.call_args.kwargs["token"] == READ_ONLY_TOKEN
-        assert "uses the InfluxDB token from configuration.yaml" in caplog.text
+        assert "uses the read-only InfluxDB token from configuration.yaml" in caplog.text
         assert READ_ONLY_TOKEN not in caplog.text
         assert OLD_TOKEN not in caplog.text
+
+    async def test_only_the_read_only_key_is_followed(
+        self, hass, config_dir, mock_api, validation_api
+    ) -> None:
+        """Both keys set, influxdb_token to something else: the read-only one wins."""
+        _write_yaml(
+            config_dir,
+            **{
+                YAML_TOKEN_KEY: ALL_ACCESS_TOKEN,
+                YAML_READ_ONLY_TOKEN_KEY: READ_ONLY_TOKEN,
+            },
+        )
+
+        entry = await _setup(hass)
+
+        assert entry.data[CONF_TOKEN] == READ_ONLY_TOKEN
+        assert [c.kwargs["token"] for c in validation_api.call_args_list] == [
+            READ_ONLY_TOKEN
+        ]
+
+    async def test_a_host_with_only_the_old_key_changes_nothing(
+        self, hass, config_dir, mock_api, validation_api
+    ) -> None:
+        """An older boot script: the all-access token in influxdb_token only."""
+        _write_yaml(config_dir, **{YAML_TOKEN_KEY: ALL_ACCESS_TOKEN})
+
+        entry = await _setup(hass)
+
+        validation_api.assert_not_called()
+        assert entry.data[CONF_TOKEN] == OLD_TOKEN
+        assert mock_api.call_args.kwargs["token"] == OLD_TOKEN
 
     async def test_a_token_kept_in_the_options_is_replaced_too(
         self, hass, config_dir, mock_api, validation_api
     ) -> None:
         """Reauth stores the token in the options, which override the data."""
-        _write_token(config_dir, READ_ONLY_TOKEN)
+        _write_new_boot_yaml(config_dir)
 
         entry = await _setup(
             hass, options={CONF_TOKEN: "token-from-reauth", CONF_LANGUAGE: "pl"}
@@ -160,10 +209,10 @@ class TestTokenSync:
             (SolarCubeApiRequestError("timeout"), "cannot_connect"),
         ],
     )
-    async def test_a_token_that_fails_the_check_is_not_taken(
+    async def test_a_read_only_token_that_fails_the_check_is_not_taken(
         self, hass, config_dir, mock_api, validation_api, caplog, side_effect, error
     ) -> None:
-        _write_token(config_dir, READ_ONLY_TOKEN)
+        _write_new_boot_yaml(config_dir)
         validation_api.return_value.async_validate.side_effect = side_effect
 
         entry = await _setup(hass)
@@ -179,18 +228,21 @@ class TestTokenSync:
     async def test_the_same_token_is_not_checked_again(
         self, hass, config_dir, mock_api, validation_api
     ) -> None:
-        _write_token(config_dir, OLD_TOKEN)
+        _write_new_boot_yaml(config_dir, OLD_TOKEN)
 
         entry = await _setup(hass)
 
         validation_api.assert_not_called()
         assert entry.data[CONF_TOKEN] == OLD_TOKEN
 
-    @pytest.mark.parametrize("token", ['""', "123", "[a, b]"])
-    async def test_no_usable_token_in_the_file_changes_nothing(
-        self, hass, config_dir, mock_api, validation_api, token
+    @pytest.mark.parametrize("value", ['""', "123", "[a, b]"])
+    async def test_no_usable_read_only_token_changes_nothing(
+        self, hass, config_dir, mock_api, validation_api, value
     ) -> None:
-        _write_token(config_dir, token)
+        _write_yaml(
+            config_dir,
+            **{YAML_READ_ONLY_TOKEN_KEY: value, YAML_TOKEN_KEY: ALL_ACCESS_TOKEN},
+        )
 
         entry = await _setup(hass)
 
@@ -208,7 +260,7 @@ class TestTokenSync:
     async def test_a_reload_after_the_switch_keeps_the_new_token(
         self, hass, config_dir, mock_api, validation_api
     ) -> None:
-        _write_token(config_dir, READ_ONLY_TOKEN)
+        _write_new_boot_yaml(config_dir)
         entry = await _setup(hass)
         validation_api.reset_mock()
 
@@ -221,23 +273,47 @@ class TestTokenSync:
 
 
 class TestTokenFromConfigurationYaml:
-    async def test_reads_the_token_through_includes_and_secrets(
+    async def test_reads_a_key_through_includes_and_secrets(
         self, hass, config_dir
     ) -> None:
-        _write_token(config_dir, f'"  {READ_ONLY_TOKEN}  "')
-        assert await async_token_from_configuration_yaml(hass) == READ_ONLY_TOKEN
+        _write_yaml(
+            config_dir,
+            **{
+                YAML_READ_ONLY_TOKEN_KEY: f'"  {READ_ONLY_TOKEN}  "',
+                YAML_TOKEN_KEY: ALL_ACCESS_TOKEN,
+            },
+        )
+        assert (
+            await async_token_from_configuration_yaml(hass, YAML_READ_ONLY_TOKEN_KEY)
+            == READ_ONLY_TOKEN
+        )
+        assert await async_token_from_configuration_yaml(hass) == ALL_ACCESS_TOKEN
 
     async def test_an_unreadable_file_gives_no_token(self, hass, config_dir) -> None:
         (config_dir / "configuration.yaml").write_text(
-            "influxdb_token: [unclosed\n", encoding="utf-8"
+            "influxdb_read_only_token: [unclosed\n", encoding="utf-8"
         )
-        assert await async_token_from_configuration_yaml(hass) == ""
+        assert (
+            await async_token_from_configuration_yaml(hass, YAML_READ_ONLY_TOKEN_KEY)
+            == ""
+        )
 
-    async def test_the_setup_form_offers_the_same_token(self, hass, config_dir) -> None:
-        """The flow's own helper reads through the shared one."""
-        from custom_components.solar_cube.config_flow import SolarCubeConfigFlow
-
-        _write_token(config_dir, READ_ONLY_TOKEN)
+    @pytest.mark.parametrize(
+        ("keys", "expected"),
+        [
+            (
+                {YAML_READ_ONLY_TOKEN_KEY: READ_ONLY_TOKEN, YAML_TOKEN_KEY: ALL_ACCESS_TOKEN},
+                READ_ONLY_TOKEN,
+            ),
+            ({YAML_TOKEN_KEY: ALL_ACCESS_TOKEN}, ALL_ACCESS_TOKEN),
+            ({YAML_READ_ONLY_TOKEN_KEY: '""', YAML_TOKEN_KEY: ALL_ACCESS_TOKEN}, ALL_ACCESS_TOKEN),
+        ],
+        ids=["read-only key preferred", "old key only", "empty read-only key"],
+    )
+    async def test_the_setup_form_prefers_the_read_only_token(
+        self, hass, config_dir, keys, expected
+    ) -> None:
+        _write_yaml(config_dir, **keys)
         flow = SolarCubeConfigFlow()
         flow.hass = hass
-        assert await flow._async_token_from_configuration_yaml() == READ_ONLY_TOKEN
+        assert await flow._async_token_from_configuration_yaml() == expected

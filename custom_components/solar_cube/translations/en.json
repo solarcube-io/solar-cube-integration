@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up Solar Cube",
-        "description": "Connect Home Assistant to Solar Cube HEMS via InfluxDB 2.x. Home Assistant only reads, so a read-only token is enough. Leave the token empty to use influxdb_token from configuration.yaml.",
+        "description": "Connect Home Assistant to Solar Cube HEMS via InfluxDB 2.x. Home Assistant only reads, so a read-only token is enough. Leave the token empty to use the one in configuration.yaml (influxdb_read_only_token, or else influxdb_token).",
         "data": {
           "name": "Name",
           "url": "InfluxDB URL",
