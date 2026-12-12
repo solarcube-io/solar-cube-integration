@@ -131,7 +131,11 @@ INTERNAL_OPTION_KEYS: Final = frozenset(
 # the last entry unloads, and the static route cannot be registered twice.
 FRONTEND_DIR: Final = Path(__file__).parent / "frontend"
 FRONTEND_URL_PATH: Final = f"/{DOMAIN}_frontend"
-FRONTEND_CARDS: Final = ("solar-cube-ev-card.js", "solar-cube-hvac-card.js")
+FRONTEND_CARDS: Final = (
+    "solar-cube-ev-card.js",
+    "solar-cube-hvac-card.js",
+    "solar-cube-energy-sankey-card.js",
+)
 DATA_FRONTEND_REGISTERED: Final = f"{DOMAIN}_frontend_registered"
 
 ISSUE_RESTART_REQUIRED: Final = "restart_required"

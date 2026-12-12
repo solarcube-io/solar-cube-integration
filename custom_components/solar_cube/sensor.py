@@ -9,6 +9,7 @@ from typing import Any
 from .api import HEATING_ELEMENT_PHASE_POWERS, is_sg_ready
 from .const import DATA_ENTRIES, DEFAULT_CURRENCY, DEFAULT_NAME, DOMAIN
 from .coordinator import (
+    EV_ENERGY_TOTAL_KEY,
     LAST_UPDATE_KEY,
     SolarCubeDataCoordinator,
     SolarCubeEvCoordinator,
@@ -336,7 +337,10 @@ async def async_setup_entry(
             SolarCubeEvSensor(ev_coordinator, entry, prefix, charger, description)
             for description in EV_SENSORS
         ),
-        lambda: (SolarCubeEvPhaseLimitSensor(ev_coordinator, entry),),
+        lambda: (
+            SolarCubeEvPhaseLimitSensor(ev_coordinator, entry),
+            SolarCubeEvEnergyTotalSensor(ev_coordinator, entry),
+        ),
     )
 
     # Heat pumps and air conditioners: only for the units the live data has, and
@@ -970,6 +974,34 @@ class SolarCubeEvPhaseLimitSensor(SolarCubeEntity):
             "charge_energy_kwh": (self.coordinator.data or {}).get("charge_energy_kwh"),
         }
 
+
+
+class SolarCubeEvEnergyTotalSensor(SolarCubeEntity):
+    """The energy of all EV chargers together, a lifetime counter with long-term
+    statistics: the energy flow card shows the chargers' energy of any period from
+    it. Without the falls of a charger missing for a while (counter guard of the EV
+    coordinator). Added with the first charger; its statistics start then."""
+
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _unrecorded_attributes = frozenset({ATTR_KEY})
+
+    def __init__(self, coordinator: SolarCubeEvCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, EV_ENERGY_TOTAL_KEY)
+        self._attr_name = f"{entry.title} EV Energy Total"
+
+    @property
+    def native_value(self) -> float | None:
+        try:
+            value = float((self.coordinator.data or {}).get(EV_ENERGY_TOTAL_KEY))
+        except (TypeError, ValueError):
+            return None
+        return round(value / 1000.0, 5) if value >= 0 else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {ATTR_KEY: EV_ENERGY_TOTAL_KEY}
 
 
 @dataclass(frozen=True, kw_only=True)

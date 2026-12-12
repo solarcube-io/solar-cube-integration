@@ -66,6 +66,30 @@ def counter_guard_storage_key(entry_id: str) -> str:
     """Return the storage key of the counter guard of a config entry."""
     return f"{DOMAIN}.counter_guard.{entry_id}"
 
+
+def ev_counter_guard_storage_key(entry_id: str) -> str:
+    """Return the storage key of the EV chargers' counter guard of a config entry."""
+    return f"{DOMAIN}.ev_counter_guard.{entry_id}"
+
+
+# The chargers' energy together [Wh], published by the EV coordinator
+EV_ENERGY_TOTAL_KEY = "ev_energy_total"
+
+
+def ev_energy_total_wh(chargers: dict[str, dict[str, Any]]) -> float | None:
+    """The lifetime energy of all chargers together [Wh] (OpenEMS
+    evcsN/ActiveProductionEnergy), or None without any value. A charger missing for a
+    while lowers it; the counter guard holds that fall."""
+    values = []
+    for fields in chargers.values():
+        try:
+            value = float(fields.get("ActiveProductionEnergy"))
+        except (TypeError, ValueError):
+            continue
+        if value >= 0:
+            values.append(value)
+    return sum(values) if values else None
+
 # Grouping key for batched queries: one InfluxDB round-trip per distinct group.
 _QueryGroup = tuple[str, str, str]  # (bucket, measurement, range_start)
 
@@ -401,14 +425,33 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         hass: HomeAssistant,
         api: SolarCubeApi,
         entry_data: dict[str, Any],
+        entry_id: str | None = None,
     ) -> None:
         super().__init__(hass, api, entry_data, "ev_chargers", EV_UPDATE_INTERVAL)
+        # The chargers' energy together is a lifetime counter with long-term
+        # statistics (the energy flow card reads it per period): published without
+        # its falls, as the main coordinator does with its totals.
+        self.counter_guard = CounterGuard(
+            (EV_ENERGY_TOTAL_KEY,), on_change=self._schedule_counter_guard_save
+        )
+        self._counter_guard_store: Store | None = (
+            Store(hass, COUNTER_GUARD_STORAGE_VERSION, ev_counter_guard_storage_key(entry_id))
+            if entry_id
+            else None
+        )
+        self._counter_guard_loaded = self._counter_guard_store is None
         self._profile: dict[str, Any] = {}
         self._profile_checked: Any = None
         self._sessions: dict[str, dict[str, Any]] = {}
         self._sessions_checked: Any = None
         self._sessions_for: set[str] = set()
         self._hems_charge_kwh: Any = None
+
+    def _schedule_counter_guard_save(self) -> None:
+        if self._counter_guard_store is not None:
+            self._counter_guard_store.async_delay_save(
+                self.counter_guard.as_dict, COUNTER_GUARD_SAVE_DELAY
+            )
 
     async def _async_profile(self) -> dict[str, Any]:
         """The profile fields the EV panel uses, read at most every half hour."""
@@ -440,6 +483,13 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         data: dict[str, Any] = await self.api.async_get_ev_chargers(
             bucket=self.entry_data[CONF_DATA_BUCKET]
         )
+        if not self._counter_guard_loaded and self._counter_guard_store is not None:
+            self.counter_guard.load(await self._counter_guard_store.async_load())
+            self._counter_guard_loaded = True
+        total = ev_energy_total_wh(data["chargers"])
+        if total is not None:
+            data[EV_ENERGY_TOTAL_KEY] = total
+            self.counter_guard.apply(data)
         self.update_interval = (
             EV_UPDATE_INTERVAL if data["chargers"] else EV_IDLE_UPDATE_INTERVAL
         )

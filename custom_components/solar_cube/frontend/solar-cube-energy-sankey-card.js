@@ -1,0 +1,666 @@
+/*
+ * Solar Cube energy flow card (Sankey).
+ *
+ * Where the energy of the selected period came from (PV, battery, grid, on the
+ * left) and where it went (battery, EV chargers, house, grid, on the right). The
+ * period is the one the energy date selector of the dashboard
+ * (custom:energy-period-selector-plus, or Home Assistant's own) sets on the energy
+ * collection; without one the card shows today.
+ *
+ * The flows are split per hour of long-term statistics, as Home Assistant's
+ * energy dashboard does: the export comes from PV first, then from the battery;
+ * the battery charges from PV first, then from the grid; the rest of each source
+ * goes to the house. The chargers, where the site has them, are a sink of their
+ * own: inside the grid meter they take their share of the house's mix, outside
+ * it they are supplied by the grid connection directly. Energy the meters do not
+ * balance (losses, rounding) is not drawn.
+ *
+ * The entities are found through the solar_cube_key attribute the integration
+ * puts on them, so renamed entity ids do not matter.
+ *
+ * Plain custom element, no build step and no third-party code.
+ */
+
+const TEXTS = {
+  en: {
+    title: "Energy flow",
+    pv: "PV",
+    battery: "Battery",
+    grid: "Grid",
+    home: "Home",
+    ev: "EV charging",
+    loading: "Loading…",
+    empty: "No energy in the selected period.",
+    missing: "The Solar Cube energy totals were not found.",
+    error: "The statistics could not be read.",
+    table: "Table",
+    chart: "Chart",
+    from: "From",
+    to: "To",
+    energy: "Energy",
+    share: "Of the source",
+    ofSource: "of the source",
+    history: "Show the history",
+    summary: (sources, sinks) => `Energy flow. Sources: ${sources}. Sinks: ${sinks}.`,
+  },
+  pl: {
+    title: "Przepływ energii",
+    pv: "PV",
+    battery: "Magazyn",
+    grid: "Sieć",
+    home: "Dom",
+    ev: "Ładowanie EV",
+    loading: "Ładowanie…",
+    empty: "Brak energii w wybranym okresie.",
+    missing: "Nie znaleziono liczników energii Solar Cube.",
+    error: "Nie udało się odczytać statystyk.",
+    table: "Tabela",
+    chart: "Wykres",
+    from: "Skąd",
+    to: "Dokąd",
+    energy: "Energia",
+    share: "Część źródła",
+    ofSource: "źródła",
+    history: "Pokaż historię",
+    summary: (sources, sinks) => `Przepływ energii. Źródła: ${sources}. Odbiorcy: ${sinks}.`,
+  },
+};
+
+/* One colour per device, validated as a categorical palette (dataviz
+ * validate_palette.js): the three sources pass all pairs, the right column
+ * (battery, EV, home, grid) its adjacent pairs, in both themes. */
+const PALETTE = {
+  light: { pv: "#f2a600", battery: "#00b894", grid: "#257de0", home: "#ec4647", ev: "#6a4ce2" },
+  dark: { pv: "#d28e05", battery: "#00a888", grid: "#338ced", home: "#eb6263", ev: "#9887ef" },
+};
+
+/* solar_cube_key of the statistics the card reads. */
+const KEYS = {
+  pv: "pv_active_energy_total",
+  batteryOut: "ess_discharged_energy",
+  batteryIn: "ess_charged_energy",
+  gridIn: "grid_buy_active_energy_total",
+  gridOut: "grid_sell_active_energy_total",
+  home: "consumption_active_energy_total",
+  ev: "ev_energy_total",
+  evLimit: "ev_phase_limit",
+};
+
+const SOURCES = ["pv", "battery", "grid"];
+const SINKS = ["battery", "ev", "home", "grid"];
+// Hourly statistics up to this many days, daily beyond
+const HOURLY_MAX_DAYS = 35;
+// While the period includes now, the values are read again this often
+const LIVE_REFRESH_MS = 5 * 60 * 1000;
+const COLLECTION_WAIT_MS = 15 * 1000;
+
+const num = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+
+/* The flows of one bucket [kWh]: {pv: {battery, ev, home, grid}, battery: {...},
+ * grid: {...}}. `values` holds the bucket's pv, batteryOut, batteryIn, gridIn,
+ * gridOut and ev; evInHome whether the house consumption (and so the grid meter)
+ * includes the chargers. */
+function splitBucket(values, evInHome) {
+  const pv = num(values.pv);
+  const batteryOut = num(values.batteryOut);
+  const gridIn = num(values.gridIn);
+  const batteryIn = num(values.batteryIn);
+  const gridOut = num(values.gridOut);
+  const ev = num(values.ev);
+
+  const pvToGrid = Math.min(pv, gridOut);
+  const batteryToGrid = Math.min(batteryOut, gridOut - pvToGrid);
+  const pvLeft = pv - pvToGrid;
+  const pvToBattery = Math.min(pvLeft, batteryIn);
+  const gridToBattery = Math.min(gridIn, batteryIn - pvToBattery);
+  const home = { pv: pvLeft - pvToBattery, battery: batteryOut - batteryToGrid, grid: gridIn - gridToBattery };
+  const toEv = { pv: 0, battery: 0, grid: 0 };
+  if (ev > 0) {
+    if (evInHome) {
+      const total = home.pv + home.battery + home.grid;
+      const share = total > 0 ? Math.min(1, ev / total) : 0;
+      for (const source of SOURCES) {
+        toEv[source] = home[source] * share;
+        home[source] -= toEv[source];
+      }
+    } else {
+      toEv.grid = ev;
+    }
+  }
+  return {
+    pv: { battery: pvToBattery, ev: toEv.pv, home: home.pv, grid: pvToGrid },
+    battery: { battery: 0, ev: toEv.battery, home: home.battery, grid: batteryToGrid },
+    grid: { battery: gridToBattery, ev: toEv.grid, home: home.grid, grid: 0 },
+  };
+}
+
+/* The flows of a period: the sum of splitBucket over its buckets. */
+function sumBuckets(buckets, evInHome) {
+  const flows = {};
+  for (const source of SOURCES) {
+    flows[source] = Object.fromEntries(SINKS.map((sink) => [sink, 0]));
+  }
+  for (const bucket of buckets) {
+    const split = splitBucket(bucket, evInHome);
+    for (const source of SOURCES) {
+      for (const sink of SINKS) flows[source][sink] += split[source][sink];
+    }
+  }
+  return flows;
+}
+
+/* Buckets from recorder/statistics_during_period (types ["change"]), one per
+ * start time; `ids` maps the bucket fields to statistic ids. */
+function bucketsFromStatistics(statistics, ids) {
+  const byStart = new Map();
+  for (const [field, statisticId] of Object.entries(ids)) {
+    if (!statisticId) continue;
+    for (const row of statistics?.[statisticId] || []) {
+      const start = typeof row.start === "number" ? row.start : Date.parse(row.start);
+      if (!byStart.has(start)) byStart.set(start, {});
+      byStart.get(start)[field] = Number(row.change);
+    }
+  }
+  return [...byStart.keys()].sort((a, b) => a - b).map((start) => byStart.get(start));
+}
+
+/* Node totals and geometry. `flows` from sumBuckets; `withEv` keeps the EV node
+ * even at 0. Returns {left, right, links, scale} in the box `box` ({x0, x1, top,
+ * bottom, gap, bar, minHeight}): nodes {id, side, value, share, y, height},
+ * links {source, sink, value, sy, ty, height}. */
+function layoutSankey(flows, withEv, box) {
+  const sinks = SINKS.filter((sink) => sink !== "ev" || withEv);
+  const nodeValue = (side, id) =>
+    side === "left"
+      ? sinks.reduce((sum, sink) => sum + flows[id][sink], 0)
+      : SOURCES.reduce((sum, source) => sum + flows[source][id], 0);
+  const column = (side, ids) => {
+    const nodes = ids.map((id) => ({ id, side, value: nodeValue(side, id) }));
+    const total = nodes.reduce((sum, node) => sum + node.value, 0);
+    for (const node of nodes) node.share = total > 0 ? node.value / total : 0;
+    return { nodes, total };
+  };
+  const left = column("left", SOURCES);
+  const right = column("right", sinks);
+  const space = (count) => box.bottom - box.top - (count - 1) * box.gap;
+  const scale = Math.min(
+    left.total > 0 ? space(left.nodes.length) / left.total : Infinity,
+    right.total > 0 ? space(right.nodes.length) / right.total : Infinity,
+  );
+  const k = Number.isFinite(scale) ? scale : 0;
+  const place = (column) => {
+    const heights = column.nodes.map((node) => (node.value > 0 ? Math.max(node.value * k, box.minHeight) : 0));
+    const used = heights.reduce((sum, h) => sum + h, 0) + (column.nodes.length - 1) * box.gap;
+    let y = box.top + Math.max(0, (box.bottom - box.top - used) / 2);
+    column.nodes.forEach((node, index) => {
+      node.y = y;
+      node.height = heights[index];
+      y += heights[index] + box.gap;
+    });
+  };
+  place(left);
+  place(right);
+
+  // Links: stacked in each source in the order of the sinks, in each sink in the
+  // order of the sources; a node at its minimum height shares it out pro rata.
+  const offsets = new Map();
+  const links = [];
+  const at = (node, value) => {
+    const used = offsets.get(node) || 0;
+    const height = node.value > 0 ? (value / node.value) * node.height : 0;
+    offsets.set(node, used + height);
+    return { y: node.y + used, height };
+  };
+  const byId = (column, id) => column.nodes.find((node) => node.id === id);
+  for (const source of SOURCES) {
+    for (const sink of sinks) {
+      const value = flows[source][sink];
+      if (!(value > 0)) continue;
+      links.push({ source, sink, value, from: at(byId(left, source), value) });
+    }
+  }
+  for (const sink of sinks) {
+    for (const source of SOURCES) {
+      const link = links.find((item) => item.source === source && item.sink === sink);
+      if (link) link.to = at(byId(right, sink), link.value);
+    }
+  }
+  return { left: left.nodes, right: right.nodes, leftTotal: left.total, rightTotal: right.total, links, scale: k };
+}
+
+/* Label centres at least `height` apart and inside [top, bottom], as close to the
+ * wanted ones as the space allows. */
+function spreadLabels(wanted, height, top, bottom) {
+  const placed = wanted.map((y) => Math.min(Math.max(y, top + height / 2), bottom - height / 2));
+  for (let i = 1; i < placed.length; i += 1) {
+    placed[i] = Math.max(placed[i], placed[i - 1] + height);
+  }
+  const overflow = placed.length ? placed[placed.length - 1] - (bottom - height / 2) : 0;
+  if (overflow > 0) {
+    placed[placed.length - 1] -= overflow;
+    for (let i = placed.length - 2; i >= 0; i -= 1) {
+      placed[i] = Math.min(placed[i], placed[i + 1] - height);
+    }
+  }
+  return placed;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+const STYLE = `
+  :host { display: block; }
+  ha-card { padding: 0 16px 16px; position: relative; overflow: hidden; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 0 8px; }
+  .title { font-size: var(--ha-card-header-font-size, 24px); color: var(--ha-card-header-color, var(--primary-text-color)); line-height: 1.2; }
+  .toggle { font: inherit; font-size: 13px; color: var(--secondary-text-color); background: none; border: 1px solid var(--divider-color, #e0e0e0); border-radius: 14px; padding: 3px 12px; cursor: pointer; }
+  .toggle:hover { color: var(--primary-text-color); }
+  .message { color: var(--secondary-text-color); padding: 24px 0; text-align: center; }
+  svg { display: block; width: 100%; overflow: visible; }
+  .link { cursor: default; transition: fill-opacity 120ms; }
+  .node, .label { cursor: pointer; }
+  .label-name { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; fill: var(--secondary-text-color); }
+  .label-value { font-size: 20px; font-weight: 600; fill: var(--primary-text-color); }
+  .label-unit { font-size: 13px; font-weight: 400; fill: var(--primary-text-color); }
+  .label-share { font-size: 12px; fill: var(--secondary-text-color); }
+  .tip { position: absolute; pointer-events: none; z-index: 2; background: var(--card-background-color, #fff); color: var(--primary-text-color); border: 1px solid var(--divider-color, #e0e0e0); border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.35; box-shadow: 0 2px 8px rgba(0,0,0,0.15); white-space: nowrap; }
+  .tip b { font-weight: 600; }
+  .tip .muted { color: var(--secondary-text-color); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; color: var(--primary-text-color); }
+  th, td { padding: 6px 4px; border-bottom: 1px solid var(--divider-color, #e0e0e0); text-align: left; }
+  th { font-weight: 500; color: var(--secondary-text-color); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: baseline; }
+`;
+
+// Outside a browser (the unit tests in Node) only the functions above are used.
+const CardBase = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+
+class SolarCubeEnergySankeyCard extends CardBase {
+  setConfig(config) {
+    this._config = { height: 340, collection_key: "energy", ...(config || {}) };
+    this._view = "chart";
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._connect();
+    // Home Assistant sets hass on every state change anywhere; the card only
+    // changes with its data, the theme, the language or the entities it finds,
+    // and redrawing on every update would drop a tooltip being read.
+    const signature = `${this._dark}|${hass.locale?.language || hass.language}|${Object.keys(hass.states).length}`;
+    if (signature !== this._signature) {
+      const entitiesChanged = this._signature !== undefined
+        && this._signature.split("|")[2] !== signature.split("|")[2];
+      this._signature = signature;
+      if (entitiesChanged && this._period) this._fetch();
+      this._scheduleRender();
+    }
+  }
+
+  connectedCallback() {
+    if (this._hass) this._connect();
+    if (!this._resize && typeof ResizeObserver !== "undefined") {
+      this._resize = new ResizeObserver(() => this._scheduleRender());
+      this._resize.observe(this);
+    }
+  }
+
+  disconnectedCallback() {
+    this._unsubscribe?.();
+    this._unsubscribe = undefined;
+    window.clearTimeout(this._waitTimer);
+    window.clearInterval(this._liveTimer);
+    this._liveTimer = undefined;
+    this._resize?.disconnect();
+    this._resize = undefined;
+    this._connected = false;
+  }
+
+  getCardSize() {
+    return 7;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: "auto" };
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  get _t() {
+    const lang = (this._hass?.locale?.language || this._hass?.language || "en").toLowerCase();
+    return lang.startsWith("pl") ? TEXTS.pl : TEXTS.en;
+  }
+
+  get _dark() {
+    const themeDark = this._hass?.themes?.darkMode;
+    if (typeof themeDark === "boolean") return themeDark;
+    return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  }
+
+  get _colors() {
+    return this._dark ? PALETTE.dark : PALETTE.light;
+  }
+
+  /* solar_cube_key -> entity id. */
+  _entities() {
+    const found = {};
+    for (const [entityId, state] of Object.entries(this._hass.states)) {
+      const key = state.attributes?.solar_cube_key;
+      if (key && !(key in found)) found[key] = entityId;
+    }
+    const ids = {};
+    for (const [field, key] of Object.entries(KEYS)) ids[field] = found[key];
+    return ids;
+  }
+
+  /* Follow the period of the energy collection; without one, today. */
+  _connect() {
+    if (this._connected || !this._hass) return;
+    this._connected = true;
+    const key = `_${this._config?.collection_key || "energy"}`;
+    const started = Date.now();
+    const attempt = () => {
+      if (!this._connected) return;
+      const collection = this._hass?.connection?.[key];
+      if (collection && typeof collection.subscribe === "function") {
+        this._unsubscribe = collection.subscribe((data) => {
+          this._setPeriod(data?.start, data?.end);
+        });
+        return;
+      }
+      if (Date.now() - started > COLLECTION_WAIT_MS) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        this._setPeriod(today, undefined);
+        return;
+      }
+      this._waitTimer = window.setTimeout(attempt, 500);
+    };
+    attempt();
+  }
+
+  _setPeriod(start, end) {
+    if (!start) return;
+    this._period = { start: new Date(start), end: end ? new Date(end) : undefined };
+    window.clearInterval(this._liveTimer);
+    this._liveTimer = undefined;
+    if (!this._period.end || this._period.end.getTime() > Date.now()) {
+      this._liveTimer = window.setInterval(() => this._fetch(), LIVE_REFRESH_MS);
+    }
+    this._fetch();
+  }
+
+  async _fetch() {
+    if (!this._hass || !this._period) return;
+    const ids = this._entities();
+    const fields = ["pv", "batteryOut", "batteryIn", "gridIn", "gridOut", "home", "ev"];
+    const statisticIds = fields.map((field) => ids[field]).filter(Boolean);
+    if (!ids.home || statisticIds.length < 2) {
+      this._state = { status: "missing" };
+      this._scheduleRender();
+      return;
+    }
+    const { start, end } = this._period;
+    const stop = end || new Date();
+    const days = (stop.getTime() - start.getTime()) / 86400000;
+    this._request = (this._request || 0) + 1;
+    const request = this._request;
+    if (!this._state || this._state.status !== "ready") this._state = { status: "loading" };
+    this._scheduleRender();
+    try {
+      const statistics = await this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: start.toISOString(),
+        end_time: stop.toISOString(),
+        statistic_ids: statisticIds,
+        period: days > HOURLY_MAX_DAYS ? "day" : "hour",
+        types: ["change"],
+        units: { energy: "kWh" },
+      });
+      if (request !== this._request) return;
+      const limit = ids.evLimit ? this._hass.states[ids.evLimit] : undefined;
+      const evInHome = limit?.attributes?.chargers_in_grid_meter !== false;
+      const buckets = bucketsFromStatistics(statistics, {
+        pv: ids.pv, batteryOut: ids.batteryOut, batteryIn: ids.batteryIn,
+        gridIn: ids.gridIn, gridOut: ids.gridOut, ev: ids.ev,
+      });
+      this._state = { status: "ready", flows: sumBuckets(buckets, evInHome), withEv: Boolean(ids.ev), ids };
+    } catch (err) {
+      if (request !== this._request) return;
+      this._state = { status: "error", message: String(err?.message || err) };
+    }
+    this._scheduleRender();
+  }
+
+  _scheduleRender() {
+    if (this._renderQueued) return;
+    this._renderQueued = true;
+    requestAnimationFrame(() => {
+      this._renderQueued = false;
+      this._render();
+    });
+  }
+
+  _format(kwh) {
+    const locale = this._hass?.locale?.language || undefined;
+    const digits = kwh >= 1000 ? 0 : kwh >= 100 ? 1 : 2;
+    return new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(kwh);
+  }
+
+  _percent(share) {
+    const locale = this._hass?.locale?.language || undefined;
+    return new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(share);
+  }
+
+  _name(id) {
+    return this._t[id];
+  }
+
+  /* The entity whose history a node opens. */
+  _nodeEntity(node) {
+    const ids = this._state?.ids || {};
+    if (node.id === "pv") return ids.pv;
+    if (node.id === "home") return ids.home;
+    if (node.id === "ev") return ids.ev;
+    if (node.id === "battery") return node.side === "left" ? ids.batteryOut : ids.batteryIn;
+    return node.side === "left" ? ids.gridIn : ids.gridOut;
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+      this.shadowRoot.addEventListener("pointermove", (event) => this._onPointer(event));
+      this.shadowRoot.addEventListener("pointerleave", () => this._hideTip());
+    }
+    const t = this._t;
+    const title = this._config.title ?? t.title;
+    let body;
+    const state = this._state || { status: "loading" };
+    if (state.status === "missing") body = `<div class="message">${escapeHtml(t.missing)}</div>`;
+    else if (state.status === "error") body = `<div class="message">${escapeHtml(t.error)}</div>`;
+    else if (state.status !== "ready") body = `<div class="message">${escapeHtml(t.loading)}</div>`;
+    else body = this._view === "table" ? this._table(state) : this._chart(state);
+    const toggle = state.status === "ready"
+      ? `<button class="toggle" data-toggle="1">${escapeHtml(this._view === "table" ? t.chart : t.table)}</button>`
+      : "";
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
+      <ha-card>
+        <div class="head"><div class="title">${escapeHtml(title)}</div>${toggle}</div>
+        ${body}
+        <div class="tip" hidden></div>
+      </ha-card>`;
+  }
+
+  _layout(state) {
+    const width = Math.max(300, Math.round(this.clientWidth || this.getBoundingClientRect?.().width || 480) - 32);
+    const height = Math.max(240, Number(this._config.height) || 340);
+    const labelWidth = Math.min(150, Math.max(92, width * 0.27));
+    const bar = 12;
+    const box = {
+      x0: labelWidth + 10,
+      x1: width - labelWidth - 10 - bar,
+      top: 6,
+      bottom: height - 6,
+      gap: 14,
+      bar,
+      minHeight: 2,
+    };
+    return { width, height, labelWidth, box, layout: layoutSankey(state.flows, state.withEv, box) };
+  }
+
+  _chart(state) {
+    const { width, height, box, layout } = this._layout(state);
+    if (!(layout.leftTotal > 0) && !(layout.rightTotal > 0)) {
+      return `<div class="message">${escapeHtml(this._t.empty)}</div>`;
+    }
+    const colors = this._colors;
+    const opacity = this._dark ? 0.42 : 0.32;
+    this._links = layout.links;
+    this._nodes = [...layout.left, ...layout.right];
+    const links = layout.links.map((link, index) => {
+      const x0 = box.x0 + box.bar;
+      const x1 = box.x1;
+      const xm = (x0 + x1) / 2;
+      const a = link.from;
+      const b = link.to;
+      const d = `M${x0},${a.y} C${xm},${a.y} ${xm},${b.y} ${x1},${b.y} L${x1},${b.y + b.height} C${xm},${b.y + b.height} ${xm},${a.y + a.height} ${x0},${a.y + a.height} Z`;
+      return `<path class="link" data-link="${index}" d="${d}" fill="${colors[link.source]}" fill-opacity="${opacity}" data-opacity="${opacity}"/>`;
+    }).join("");
+    const nodes = this._nodes.map((node, index) => {
+      if (!(node.height > 0)) return "";
+      const x = node.side === "left" ? box.x0 : box.x1;
+      const entity = this._nodeEntity(node);
+      return `<rect class="node" data-node="${index}"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} x="${x}" y="${node.y}" width="${box.bar}" height="${node.height}" rx="3" fill="${colors[node.id]}"/>`;
+    }).join("");
+    const labels = this._labels(layout.left, "left", width, box) + this._labels(layout.right, "right", width, box);
+    const t = this._t;
+    const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._format(node.value)} kWh`).join(", ");
+    return `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${escapeHtml(t.summary(describe(layout.left), describe(layout.right)))}">
+      <g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
+  }
+
+  _labels(nodes, side, width, box) {
+    const lineHeight = 62;
+    const wanted = nodes.map((node) => node.y + node.height / 2);
+    const placed = spreadLabels(wanted, lineHeight, box.top, box.bottom);
+    const colors = this._colors;
+    return nodes.map((node, index) => {
+      const center = placed[index];
+      const x = side === "left" ? 0 : width;
+      const anchor = side === "left" ? "start" : "end";
+      const swatchX = side === "left" ? 0 : width - 10;
+      const nameX = side === "left" ? 16 : width - 16;
+      const entity = this._nodeEntity(node);
+      const top = center - lineHeight / 2;
+      return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} data-node-label="${side}:${node.id}">
+        <title>${escapeHtml(this._t.history)}</title>
+        <rect x="${swatchX}" y="${top + 5}" width="10" height="10" rx="3" fill="${colors[node.id]}"/>
+        <text class="label-name" x="${nameX}" y="${top + 14}" text-anchor="${anchor}">${escapeHtml(this._name(node.id))}</text>
+        <text x="${x}" y="${top + 38}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> kWh</tspan></text>
+        <text class="label-share" x="${x}" y="${top + 56}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
+      </g>`;
+    }).join("");
+  }
+
+  _table(state) {
+    const t = this._t;
+    const layout = layoutSankey(state.flows, state.withEv, { top: 0, bottom: 100, gap: 0, minHeight: 0 });
+    const colors = this._colors;
+    const swatch = (id) => `<span class="swatch" style="background:${colors[id]}"></span>`;
+    const rows = layout.links.map((link) => {
+      const source = layout.left.find((node) => node.id === link.source);
+      const share = source && source.value > 0 ? link.value / source.value : 0;
+      return `<tr><td>${swatch(link.source)}${escapeHtml(this._name(link.source))}</td>
+        <td>${swatch(link.sink)}${escapeHtml(this._name(link.sink))}</td>
+        <td class="num">${escapeHtml(this._format(link.value))} kWh</td>
+        <td class="num">${escapeHtml(this._percent(share))}</td></tr>`;
+    }).join("");
+    return `<table><thead><tr><th>${escapeHtml(t.from)}</th><th>${escapeHtml(t.to)}</th>
+      <th class="num">${escapeHtml(t.energy)}</th><th class="num">${escapeHtml(t.share)}</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+  }
+
+  _onClick(event) {
+    const path = event.composedPath();
+    if (path.find((element) => element.dataset?.toggle)) {
+      this._view = this._view === "table" ? "chart" : "table";
+      this._render();
+      return;
+    }
+    const target = path.find((element) => element.dataset?.entity);
+    if (target) {
+      this.dispatchEvent(new CustomEvent("hass-more-info", {
+        detail: { entityId: target.dataset.entity },
+        bubbles: true,
+        composed: true,
+      }));
+    }
+  }
+
+  _onPointer(event) {
+    const path = event.composedPath();
+    const linkElement = path.find((element) => element.dataset?.link !== undefined);
+    const nodeElement = path.find((element) => element.dataset?.node !== undefined);
+    this.shadowRoot.querySelectorAll(".link").forEach((element) => {
+      element.setAttribute("fill-opacity", element === linkElement ? "0.75" : element.dataset.opacity);
+    });
+    let html = null;
+    if (linkElement) {
+      const link = this._links?.[Number(linkElement.dataset.link)];
+      const source = this._nodes?.find((node) => node.side === "left" && node.id === link?.source);
+      if (link) {
+        const share = source && source.value > 0 ? link.value / source.value : 0;
+        html = `<b>${escapeHtml(this._name(link.source))} → ${escapeHtml(this._name(link.sink))}</b><br>
+          ${escapeHtml(this._format(link.value))} kWh <span class="muted">· ${escapeHtml(this._percent(share))} ${escapeHtml(this._t.ofSource)}</span>`;
+      }
+    } else if (nodeElement) {
+      const node = this._nodes?.[Number(nodeElement.dataset.node)];
+      if (node) {
+        html = `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._format(node.value))} kWh <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
+      }
+    }
+    const tip = this.shadowRoot.querySelector(".tip");
+    if (!tip) return;
+    if (!html) {
+      tip.hidden = true;
+      return;
+    }
+    tip.innerHTML = html;
+    tip.hidden = false;
+    const card = this.shadowRoot.querySelector("ha-card").getBoundingClientRect();
+    const x = event.clientX - card.left;
+    const y = event.clientY - card.top;
+    const tipWidth = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, x + 12), card.width - tipWidth - 8)}px`;
+    tip.style.top = `${Math.max(8, y - tip.offsetHeight - 10)}px`;
+  }
+
+  _hideTip() {
+    const tip = this.shadowRoot?.querySelector(".tip");
+    if (tip) tip.hidden = true;
+    this.shadowRoot?.querySelectorAll(".link").forEach((element) => {
+      element.setAttribute("fill-opacity", element.dataset.opacity);
+    });
+  }
+}
+
+if (typeof customElements !== "undefined" && !customElements.get("solar-cube-energy-sankey-card")) {
+  customElements.define("solar-cube-energy-sankey-card", SolarCubeEnergySankeyCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "solar-cube-energy-sankey-card",
+    name: "Solar Cube energy flow",
+    description: "Where the energy of the selected period came from and where it went (PV, battery, grid, house, EV chargers), as a Sankey diagram.",
+  });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { splitBucket, sumBuckets, bucketsFromStatistics, layoutSankey, spreadLabels, KEYS, PALETTE };
+}

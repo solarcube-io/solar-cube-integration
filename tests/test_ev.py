@@ -27,11 +27,13 @@ from custom_components.solar_cube.const import (
     EV_UPDATE_INTERVAL,
 )
 from custom_components.solar_cube.coordinator import (
+    EV_ENERGY_TOTAL_KEY,
     SolarCubeEvCoordinator,
     charge_energy_kwh,
     chargers_in_grid_meter,
     charging_threshold_w,
     estimated_end,
+    ev_energy_total_wh,
     phase_limit_amps,
 )
 from custom_components.solar_cube.ev import (
@@ -230,6 +232,13 @@ class TestHelpers:
         assert smart_charging({"AdviceLevel": None}) == "no_advice"
         assert smart_charging({"AdviceLevel": 3}) == "certainly_yes"
 
+    def test_ev_energy_total(self) -> None:
+        assert ev_energy_total_wh(CHARGERS) == 202752 + 169842
+        assert ev_energy_total_wh({"evcs0": {"ActiveProductionEnergy": None}, "evcs1": {}}) is None
+        # A charger without a value does not hide the others
+        assert ev_energy_total_wh({"evcs0": {"ActiveProductionEnergy": 1000}, "evcs1": {}}) == 1000
+        assert ev_energy_total_wh({}) is None
+
     def test_charge_mode_and_energy(self) -> None:
         assert charge_mode({"ChargeMode": 2}) == "scheduled"
         assert charge_mode({}) is None
@@ -322,6 +331,24 @@ class TestCoordinator:
         await coordinator._async_fetch()
         assert coordinator.api.async_get_charging_sessions.await_count == 1
 
+    async def test_the_chargers_energy_total_never_falls(self, coordinator) -> None:
+        data = await coordinator._async_fetch()
+        assert data[EV_ENERGY_TOTAL_KEY] == 202752 + 169842
+        # One charger missing for a while (an OpenEMS restart): the total is held
+        coordinator.api.async_get_ev_chargers = AsyncMock(
+            return_value={"chargers": {"evcs0": dict(CHARGERS["evcs0"])}, "controllers": {}}
+        )
+        data = await coordinator._async_fetch()
+        assert data[EV_ENERGY_TOTAL_KEY] == 202752 + 169842
+        # Back, and charged on: only the rise counts
+        both = {charger: dict(fields) for charger, fields in CHARGERS.items()}
+        both["evcs1"]["ActiveProductionEnergy"] += 500
+        coordinator.api.async_get_ev_chargers = AsyncMock(
+            return_value={"chargers": both, "controllers": {}}
+        )
+        data = await coordinator._async_fetch()
+        assert data[EV_ENERGY_TOTAL_KEY] == 202752 + 169842 + 500
+
     async def test_data_and_phase_limit(self, coordinator) -> None:
         data = await coordinator._async_fetch()
         assert set(data["chargers"]) == {"evcs0", "evcs1"}
@@ -410,6 +437,10 @@ class TestEntities:
         assert hass.states.get("binary_sensor.solar_cube_charger_2_vehicle_connected").state == "on"
         assert hass.states.get("binary_sensor.solar_cube_charger_1_vehicle_connected").state == "off"
         assert hass.states.get("binary_sensor.solar_cube_charger_1_problem").state == "off"
+        total = hass.states.get("sensor.solar_cube_ev_energy_total")
+        assert total.state == "372.594"
+        assert total.attributes["state_class"] == "total_increasing"
+        assert total.attributes["solar_cube_key"] == "ev_energy_total"
         limit = hass.states.get("sensor.solar_cube_ev_phase_limit")
         assert limit.state == "23.2"
         assert limit.attributes["solar_cube_key"] == "ev_phase_limit"
@@ -426,7 +457,7 @@ class TestEntities:
             hass, AsyncMock(return_value={"chargers": {}, "controllers": {}})
         )
         ids = [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)]
-        assert not [i for i in ids if "charger" in i or "ev_phase_limit" in i]
+        assert not [i for i in ids if "charger" in i or "ev_phase_limit" in i or "ev_energy_total" in i]
 
     async def test_a_charger_added_later_gets_entities_without_a_restart(self, hass) -> None:
         chargers = AsyncMock(

@@ -61,6 +61,7 @@ from .coordinator import (
     SolarCubeLoadAdviceCoordinator,
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
+    ev_counter_guard_storage_key,
 )
 from .sensor_definitions import SENSOR_DEFINITIONS
 from .site_setup import async_ensure_helper_integrations
@@ -311,7 +312,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     forecast_coordinator = SolarCubeForecastCoordinator(hass, api, config)
     optimal_coordinator = SolarCubeOptimalActionsCoordinator(hass, api, config)
     advice_coordinator = SolarCubeLoadAdviceCoordinator(hass, api, config)
-    ev_coordinator = SolarCubeEvCoordinator(hass, api, config)
+    ev_coordinator = SolarCubeEvCoordinator(hass, api, config, entry_id=entry.entry_id)
     hvac_coordinator = SolarCubeHvacCoordinator(hass, api, config)
 
     try:
@@ -794,6 +795,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     await Store(
         hass, COUNTER_GUARD_STORAGE_VERSION, counter_guard_storage_key(entry.entry_id)
+    ).async_remove()
+    await Store(
+        hass, COUNTER_GUARD_STORAGE_VERSION, ev_counter_guard_storage_key(entry.entry_id)
     ).async_remove()
 
 
