@@ -24,7 +24,13 @@ import voluptuous as vol
 
 from .api import SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import CONF_DATA_BUCKET, DATA_ENTRIES, DOMAIN
-from .flow import classify_meters, component_powers, flow_energy, flow_power
+from .flow import (
+    classify_meters,
+    component_powers,
+    component_socs,
+    flow_energy,
+    flow_power,
+)
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
@@ -119,7 +125,7 @@ class SolarCubeFlowCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """The power of every device of the Flow panel, for its power sensors: a
     click on a device in the panel opens the history of its sensor.
 
-    Data: ``{"powers": {component id: W}, "components": [...]}``.
+    Data: ``{"powers": {component id: W}, "socs": {battery id: %}, "components": [...]}``.
     """
 
     def __init__(self, hass: HomeAssistant, state: dict[str, Any]) -> None:
@@ -135,7 +141,11 @@ class SolarCubeFlowCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except SolarCubeApiRequestError as err:
             raise UpdateFailed(str(err)) from err
         result = flow_power(values, roles)
-        return {"powers": component_powers(result), "components": result["components"]}
+        return {
+            "powers": component_powers(result),
+            "socs": component_socs(result),
+            "components": result["components"],
+        }
 
 
 async def async_prewarm_flow(hass: HomeAssistant, entry_id: str) -> None:

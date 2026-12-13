@@ -100,6 +100,8 @@ class TestRegexes:
             assert re.search(r"(?<!\\)/", regex) is None, regex
         power = re.compile(FLOW_POWER_FIELD_REGEX)
         assert power.match("ess0/DcDischargePower") and power.match("_sum/GridActivePower")
+        assert power.match("ess1/Soc") and power.match("_sum/EssSoc")
+        assert not power.match("battery0/Soc")
         assert not power.match("essCluster0/ActivePower")
         assert re.match(FLOW_ENERGY_FIELD_REGEX, "evcs1/ActiveProductionEnergy")
         assert re.match(CLASSIFY_FIELD_REGEX, "meter2/ActivePower")
@@ -113,6 +115,9 @@ class TestFlowPower:
         "_sum/GridActivePower": -800,
         "_sum/ConsumptionActivePower": 1900,
         "ess0/DcDischargePower": -1000,
+        "ess0/Soc": 64,
+        "ess1/Soc": 51,
+        "_sum/EssSoc": 58,
         "ess0/ActivePower": -900,
         "ess1/ActivePower": -500,
         "charger0/ActualPower": 2500,
@@ -155,7 +160,11 @@ class TestFlowPower:
             "grid": -800.0,
             "consumption": 1900.0,
             "ev": 900,
+            "soc": 58.0,
         }
+        # Each battery with its state of charge, on both sides
+        assert [(d["id"], d["soc"]) for d in result["devices"]["batteryIn"]] == [("ess0", 64), ("ess1", 51)]
+        assert [(d["id"], d["soc"]) for d in result["devices"]["batteryOut"]] == [("ess0", 64), ("ess1", 51)]
 
     def test_without_roles_the_meters_are_left_out(self) -> None:
         result = flow_power(self.VALUES, {})
@@ -222,8 +231,16 @@ class TestComponents:
         assert sensor.extra_state_attributes == {
             "solar_cube_flow_device": "meter0",
             "solar_cube_flow_kind": "meter",
+            "solar_cube_flow_quantity": "power",
             "solar_cube_flow_role": "grid",
         }
+        # A battery's state of charge, a sensor of its own
+        soc = SolarCubeFlowDeviceSensor(coordinator, entry, "solar_cube", {"id": "ess1", "kind": "ess"}, "Battery 2", "soc")
+        assert soc.unique_id == "solar_cube_flow_ess1_soc"
+        assert soc.name == "Solar Cube Flow Battery 2 SoC"
+        assert soc.native_value == 51
+        assert soc.native_unit_of_measurement == "%"
+        assert soc.extra_state_attributes["solar_cube_flow_quantity"] == "soc"
         # A device the data no longer has is unavailable
         gone = SolarCubeFlowDeviceSensor(coordinator, entry, "solar_cube", {"id": "ess9", "kind": "ess"}, "Battery 9")
         assert gone.available is False

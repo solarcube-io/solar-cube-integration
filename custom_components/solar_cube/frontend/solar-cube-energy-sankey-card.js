@@ -422,6 +422,7 @@ function deviceNames(devices, kinds) {
  * {left|right: {node id: devices}}. A device without a flow (`keepZero`) is a
  * small idle mark. `height` is the taller column's height. */
 function layoutDevices(groups, deviceSets, box, keepZero = false, slot = 44, groupGap = 10) {
+  const slotOf = typeof slot === "function" ? slot : () => slot;
   const k = groups.scale;
   const out = { left: [], right: [], links: [], height: 0 };
   for (const side of ["left", "right"]) {
@@ -435,7 +436,7 @@ function layoutDevices(groups, deviceSets, box, keepZero = false, slot = 44, gro
       for (const device of devices) {
         const idle = !(device.value > 0);
         const height = idle ? 6 : Math.max(device.value * k, box.minHeight);
-        const size = Math.max(slot, height + 8);
+        const size = Math.max(slotOf(device), height + 8);
         const span = node.value > 0 ? (device.value / node.value) * node.height : 0;
         rows.push({
           device: { ...device, side, group: node.id, idle, height, center: cursor + size / 2,
@@ -510,6 +511,10 @@ const STYLE = `
   .pill-value { font-size: 12px; font-weight: 500; }
   .device-name { font-size: 13px; font-weight: 600; fill: var(--primary-text-color); }
   .device-value { font-size: 15px; font-weight: 600; fill: var(--primary-text-color); }
+  .device-soc { font-size: 12px; font-weight: 600; fill: var(--secondary-text-color); }
+  .pill-soc { font-size: 12px; font-weight: 600; }
+  .device-soc[data-entity]:hover, .pill-soc[data-entity]:hover, .label-soc[data-entity]:hover { text-decoration: underline; }
+  td .muted { color: var(--secondary-text-color); }
   table.devices { margin-top: 16px; }
   .tag { cursor: pointer; }
   .tag-hit { fill: transparent; }
@@ -798,6 +803,8 @@ class SolarCubeEnergySankeyCard extends CardBase {
     }
     const chargerIds = Object.values(chargers).sort();
     ids.ev = chargerIds[0];
+    // The batteries' state of charge, a history of its own
+    ids.soc = found.ess_soc || (states["sensor.ess_soc"] ? "sensor.ess_soc" : undefined);
     const evLimit = found[KEYS.evLimit] ? states[found[KEYS.evLimit]] : undefined;
     return { ids, chargers, chargerIds, evInHome: evLimit?.attributes?.chargers_in_grid_meter !== false };
   }
@@ -846,9 +853,10 @@ class SolarCubeEnergySankeyCard extends CardBase {
     for (const [group, list] of Object.entries(result?.devices || {})) {
       devices[group] = (list || []).map((device) => ({ ...device, value: device.value / 1000 }));
     }
-    const signature = [this._dark, this._hass.locale?.language || this._hass.language, evInHome,
+    const soc = typeof totals.soc === "number" && Number.isFinite(totals.soc) ? totals.soc : undefined;
+    const signature = [this._dark, this._hass.locale?.language || this._hass.language, evInHome, soc === undefined ? "x" : Math.round(soc),
       ...["pv", "ess", "grid", "ev"].map((field) => (Number.isFinite(watts[field]) ? Math.round(watts[field] / 10) : "x")),
-      ...Object.entries(devices).flatMap(([group, list]) => list.map((device) => `${group}:${device.id}:${Math.round(device.value * 100)}`))].join("|");
+      ...Object.entries(devices).flatMap(([group, list]) => list.map((device) => `${group}:${device.id}:${Math.round(device.value * 100)}:${device.soc ?? ""}`))].join("|");
     if (signature === this._signature) return;
     this._signature = signature;
     if (!["pv", "ess", "grid"].some((field) => Number.isFinite(watts[field]))) {
@@ -863,6 +871,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       withEv: chargerIds.length > 0 || (result?.components || []).some((component) => component.kind === "evcs"),
       ids,
       chargers,
+      soc,
       devices: this._config.devices === true ? devices : undefined,
       components: result?.components,
     };
@@ -969,6 +978,17 @@ class SolarCubeEnergySankeyCard extends CardBase {
     return `${this._format(value)} ${this._unit}`;
   }
 
+  /* A state of charge [%] as "SoC 65 %" (the locale's percent). */
+  _soc(value) {
+    const locale = this._hass?.locale?.language || undefined;
+    return `SoC ${new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(value / 100)}`;
+  }
+
+  /* The batteries' state of charge beside a battery node (power view). */
+  _nodeSoc(node, state) {
+    return this._powerMode && node.id === "battery" && Number.isFinite(state?.soc) ? state.soc : undefined;
+  }
+
   _percent(share) {
     const locale = this._hass?.locale?.language || undefined;
     return new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(share);
@@ -1066,7 +1086,8 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   _nodeTip(node) {
-    return `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._quantity(node.value))} <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
+    const soc = this._nodeSoc(node, this._state);
+    return `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._quantity(node.value))} <span class="muted">· ${escapeHtml(this._percent(node.share))}${soc === undefined ? "" : ` · ${escapeHtml(this._soc(soc))}`}</span>`;
   }
 
   _chart(state) {
@@ -1117,9 +1138,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
     // The entity whose history a device opens: its power sensor (the integration
     // makes one per device), a charger's own, or for the rest its node's
     const sensors = {};
+    const socSensors = {};
     for (const [entityId, stateObj] of Object.entries(this._hass.states)) {
       const id = stateObj.attributes?.solar_cube_flow_device;
-      if (id && !(id in sensors)) sensors[id] = entityId;
+      if (!id) continue;
+      const target = stateObj.attributes.solar_cube_flow_quantity === "soc" ? socSensors : sensors;
+      if (!(id in target)) target[id] = entityId;
     }
     const deviceEntity = (device) => {
       if (device.id === "rest") return this._nodeEntity({ id: device.group, side: device.side });
@@ -1146,7 +1170,10 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (!(groups.leftTotal > 0) && !(groups.rightTotal > 0)) {
       return `<div class="message">${escapeHtml(this._powerMode ? t.emptyPower : t.empty)}</div>`;
     }
-    const columns = layoutDevices(groups, deviceSets, { top: 6, bottom: base - 6, minHeight: 2 }, keepZero, labelLine);
+    // A battery's row has a third line, its state of charge (power view)
+    const withSoc = (device) => this._powerMode && Number.isFinite(device.soc);
+    const slot = (device) => (withSoc(device) ? labelLine + 14 : labelLine);
+    const columns = layoutDevices(groups, deviceSets, { top: 6, bottom: base - 6, minHeight: 2 }, keepZero, slot);
     const height = Math.max(base, Math.ceil(columns.height) + 12);
     const lower = (height - base) / 2;
     if (lower > 0) {
@@ -1156,7 +1183,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
         link.to = { ...link.to, y: link.to.y + lower };
       }
     }
-    const devices = layoutDevices(groups, deviceSets, { top: 6, bottom: height - 6, minHeight: 2 }, keepZero, labelLine);
+    const devices = layoutDevices(groups, deviceSets, { top: 6, bottom: height - 6, minHeight: 2 }, keepZero, slot);
     const opacity = this._dark ? 0.6 : 0.55;
     const groupNodes = [...groups.left, ...groups.right];
     const deviceNodes = [...devices.left, ...devices.right];
@@ -1166,7 +1193,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const custom = own[SolarCubeEnergySankeyCard._nameKey(device)];
       const detail = [custom ? panelName(device) : "", device.id !== "rest" ? device.id : ""].filter(Boolean).join(" · ");
       return `<b>${escapeHtml(name(device))}</b>${detail ? ` <span class="muted">${escapeHtml(detail)}</span>` : ""}<br>
-      ${escapeHtml(this._quantity(device.value))} <span class="muted">· ${escapeHtml(this._percent(device.share))} ${escapeHtml(t.ofGroup)} ${escapeHtml(groupName(device.side, device.group))}</span>`;
+      ${escapeHtml(this._quantity(device.value))} <span class="muted">· ${escapeHtml(this._percent(device.share))} ${escapeHtml(t.ofGroup)} ${escapeHtml(groupName(device.side, device.group))}${Number.isFinite(device.soc) && this._powerMode ? ` · ${escapeHtml(this._soc(device.soc))}` : ""}</span>`;
     };
     this._tips = {
       link: [
@@ -1198,8 +1225,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const pills = groupNodes.map((node) => {
       if (!(node.value > 0) && !withDevices.has(`${node.side}:${node.id}`)) return "";
       const label = this._name(node.id).toUpperCase();
+      const soc = this._nodeSoc(node, state);
       const value = this._quantity(node.value);
-      const pillWidth = Math.ceil(this._textWidth(label, "600 12px") + 0.03 * 12 * label.length + this._textWidth(value, "500 12px")) + 26;
+      // The batteries' average state of charge beside their power, its own history
+      const socText = soc === undefined ? "" : `· ${this._soc(soc)}`;
+      const pillWidth = Math.ceil(this._textWidth(label, "600 12px") + 0.03 * 12 * label.length + this._textWidth(value, "500 12px")
+        + (socText ? this._textWidth(socText, "600 12px") + 5 : 0)) + 26;
       const center = (node.side === "left" ? c1 : c2) + bar / 2;
       const x = Math.min(Math.max(0, center - pillWidth / 2), width - pillWidth);
       const top = node.y - pill + 2;
@@ -1207,13 +1238,16 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const entity = this._nodeEntity(node);
       return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}${node.value > 0 ? "" : ' opacity="0.6"'}><title>${escapeHtml(t.history)}</title>
         <rect x="${x}" y="${top}" width="${pillWidth}" height="22" rx="11" fill="${color}"/>
-        <text x="${x + pillWidth / 2}" y="${top + 15}" text-anchor="middle" fill="${textOn(color)}"><tspan class="pill-name">${escapeHtml(label)}</tspan><tspan class="pill-value" dx="6">${escapeHtml(value)}</tspan></text></g>`;
+        <text x="${x + pillWidth / 2}" y="${top + 15}" text-anchor="middle" fill="${textOn(color)}"><tspan class="pill-name">${escapeHtml(label)}</tspan><tspan class="pill-value" dx="6">${escapeHtml(value)}</tspan>${socText
+          ? `<tspan class="pill-soc" dx="5"${state.ids?.soc ? ` data-entity="${escapeHtml(state.ids.soc)}"` : ""}>${escapeHtml(socText)}</tspan>`
+          : ""}</text></g>`;
     }).join("");
     // Device names, values and shares in the outer columns, each beside its bar
     const deviceLabels = ["left", "right"].map((side) => {
       const list = devices[side];
       return list.map((device) => {
-        const top = device.center - labelLine / 2;
+        const rowHeight = withSoc(device) ? labelLine + 14 : labelLine;
+        const top = device.center - rowHeight / 2;
         const color = nodeColor(side, device.group);
         // "+" before the colour mark of a source and after that of a sink: the
         // user's own name for the device
@@ -1225,12 +1259,13 @@ class SolarCubeEnergySankeyCard extends CardBase {
         const key = SolarCubeEnergySankeyCard._nameKey(device);
         const tag = `<g class="tag" data-tag-key="${escapeHtml(key)}" data-tag-side="${side}" data-tag-default="${escapeHtml(panelName(device))}" role="button" tabindex="0" aria-label="${escapeHtml(t.rename)}: ${escapeHtml(name(device))}">
           <title>${escapeHtml(t.rename)}</title>
-          <rect x="${signX}" y="${top + 4}" width="16" height="${labelLine - 10}" rx="4" class="tag-hit"/>
-          <text class="tag-sign" x="${signX + 8}" y="${top + 27}" text-anchor="middle">+</text></g>`;
+          <rect x="${signX}" y="${top + 4}" width="16" height="${rowHeight - 10}" rx="4" class="tag-hit"/>
+          <text class="tag-sign" x="${signX + 8}" y="${top + rowHeight / 2 + 5}" text-anchor="middle">+</text></g>`;
         return `${tag}<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}><title>${escapeHtml(t.history)}</title>
-          <rect x="${accentX}" y="${top + 4}" width="4" height="${labelLine - 10}" rx="2" fill="${color}"/>
+          <rect x="${accentX}" y="${top + 4}" width="4" height="${rowHeight - 10}" rx="2" fill="${color}"/>
           <text class="device-name" x="${x}" y="${top + 17}" text-anchor="${anchor}">${escapeHtml(this._fit(name(device), "600 13px", labelWidth - 30))}</text>
           <text x="${x}" y="${top + 36}" text-anchor="${anchor}"><tspan class="device-value">${escapeHtml(this._quantity(device.value))}</tspan><tspan class="label-share" dx="6">${escapeHtml(this._percent(device.share))}</tspan></text>
+          ${withSoc(device) ? `<text class="device-soc" x="${x}" y="${top + 52}" text-anchor="${anchor}"${socSensors[device.id] ? ` data-entity="${escapeHtml(socSensors[device.id])}"` : ""}><title>${escapeHtml(t.history)}</title>${escapeHtml(this._soc(device.soc))}</text>` : ""}
         </g>`;
       }).join("");
     }).join("");
@@ -1263,7 +1298,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
         <rect x="${pillX}" y="${top}" width="${pillWidth}" height="${pillHeight}" rx="${pillHeight / 2}" fill="${color}"/>
         <text class="label-name" x="${pillX + pillWidth / 2}" y="${top + 15.5}" text-anchor="middle" fill="${textOn(color)}">${escapeHtml(name)}</text>
         <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(number)}</tspan><tspan class="label-unit"> ${escapeHtml(unit)}</tspan></text>
-        <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
+        <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}${this._nodeSoc(node, this._state) === undefined ? "" : ` · <tspan class="label-soc"${this._state?.ids?.soc ? ` data-entity="${escapeHtml(this._state.ids.soc)}"` : ""}>${escapeHtml(this._soc(this._nodeSoc(node, this._state)))}</tspan>`}</text>
       </g>`;
     }).join("");
   }
@@ -1304,7 +1339,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
         const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]], 0.02, this._powerMode)
           .map((device) => ({ ...device, side, group: node.id }));
         return list.map((device) => `<tr><td>${swatch(side, node.id)}${escapeHtml(this._name(node.id))}</td>
-          <td>${escapeHtml(name(device))}</td>
+          <td>${escapeHtml(name(device))}${this._powerMode && Number.isFinite(device.soc) ? ` <span class="muted">· ${escapeHtml(this._soc(device.soc))}</span>` : ""}</td>
           <td class="num">${escapeHtml(this._quantity(device.value))}</td>
           <td class="num">${escapeHtml(this._percent(node.value > 0 ? device.value / node.value : 0))}</td></tr>`);
       })).join("");

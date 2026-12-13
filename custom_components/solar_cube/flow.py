@@ -25,8 +25,9 @@ from typing import Any
 # The components' power now and the site's sums
 FLOW_POWER_FIELD_REGEX = (
     r"^((ess|charger|pvInverter|evcs|meter)[0-9]+\/(ActivePower|DcDischargePower|ActualPower)"
+    r"|ess[0-9]+\/Soc"
     r"|_sum\/(GridActivePower|ProductionActivePower|EssDischargePower|EssActivePower|"
-    r"ConsumptionActivePower))$"
+    r"ConsumptionActivePower|EssSoc))$"
 )
 # The components' energy counters
 FLOW_ENERGY_FIELD_REGEX = (
@@ -196,11 +197,12 @@ def flow_power(values: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str,
     components = _components(values)
     devices: dict[str, list[dict[str, Any]]] = {group: [] for group in GROUPS}
 
-    def add(group: str, component_id: str, power: float | None) -> None:
+    def add(group: str, component_id: str, power: float | None, soc: float | None = None) -> None:
         if power is not None:
-            devices[group].append(
-                {"id": component_id, "kind": _kind(component_id), "value": max(0.0, power)}
-            )
+            device = {"id": component_id, "kind": _kind(component_id), "value": max(0.0, power)}
+            if soc is not None:
+                device["soc"] = soc
+            devices[group].append(device)
 
     for component_id in sorted(components, key=_order):
         channels = components[component_id]
@@ -208,8 +210,8 @@ def flow_power(values: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str,
         if kind == "ess":
             power = _ess_power(channels)
             if power is not None:
-                add("batteryOut", component_id, power)
-                add("batteryIn", component_id, -power)
+                add("batteryOut", component_id, power, channels.get("Soc"))
+                add("batteryIn", component_id, -power, channels.get("Soc"))
         elif kind == "charger":
             add("pv", component_id, channels.get("ActualPower"))
         elif kind == "pvInverter":
@@ -247,6 +249,8 @@ def flow_power(values: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str,
             "grid": total("_sum/GridActivePower"),
             "consumption": total("_sum/ConsumptionActivePower"),
             "ev": sum(device["value"] for device in devices["ev"]),
+            # The batteries' state of charge, weighted by capacity as OpenEMS does
+            "soc": total("_sum/EssSoc"),
         },
         "devices": devices,
         "components": _component_list(components, roles),
@@ -329,6 +333,17 @@ def component_powers(result: Mapping[str, Any]) -> dict[str, float]:
         for device in devices.get(group) or ():
             powers[device["id"]] = powers.get(device["id"], 0.0) + sign * float(device["value"])
     return powers
+
+
+def component_socs(result: Mapping[str, Any]) -> dict[str, float]:
+    """Each battery's state of charge [%] from a flow_power answer."""
+
+    socs: dict[str, float] = {}
+    for group in ("batteryOut", "batteryIn"):
+        for device in (result.get("devices") or {}).get(group) or ():
+            if isinstance(device.get("soc"), (int, float)):
+                socs[device["id"]] = float(device["soc"])
+    return socs
 
 
 def component_names(components: Sequence[Mapping[str, Any]]) -> dict[str, str]:
