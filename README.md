@@ -151,7 +151,7 @@ Three dashboards are off by default and can be ticked in the setup form or later
   - `ev_charge_energy_kwh`: the energy of one charge of the car (0 = from the Solar Cube plan).
 - **Solar Cube HVAC** (`dashboard_hvac`): the same top row with the heating and hot water advice, then one card per heating device OpenEMS has: heat pumps and air conditioners, hot water cylinders and fuel boilers, found by their channels. `hvac_heat_pump_type` and `hvac_heating_system` label them when the channels and the profile do not say.
 
-- **Solar Cube Flow** (`dashboard_flow`): the energy flow of a chosen day, week, month or year, with its own period selector (previous, next, today and a date picker). Periods follow the time zone and first weekday of the user's profile; a period that includes now moves on by itself at its end.
+- **Solar Cube Flow** (`dashboard_flow`): the site's flows as a Sankey with a Power / Energy toggle. Power (the default) shows the power flowing now, from the same sources to the same sinks; Energy shows the energy of a chosen day, week, month or year, with a period selector (previous, next, today and a date picker). Periods follow the time zone and first weekday of the user's profile; a period that includes now moves on by itself at its end.
 
 The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`, `solar-cube-flow-card`) and the energy flow card are served by the integration itself, so they need no download.
 

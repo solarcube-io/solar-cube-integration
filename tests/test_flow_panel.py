@@ -33,15 +33,18 @@ def test_the_card_is_served() -> None:
     assert CARD.name in C.FRONTEND_CARDS
     source = CARD.read_text(encoding="utf-8")
     assert 'customElements.define("solar-cube-flow-card"' in source
-    # It embeds the energy flow card and sets the period on it.
+    # It embeds the flow card twice: power now (the default) and a period's energy.
     assert "solar-cube-energy-sankey-card" in source
-    assert "embedded: true" in source
+    assert "embedded: true, mode" in source
+    assert 'const MODES = ["power", "energy"];' in source
+    assert ': "power";' in source
 
 
 def test_the_sankey_card_can_be_embedded() -> None:
     source = SANKEY.read_text(encoding="utf-8")
     assert "set period(value)" in source
     assert "this._config.embedded === true" in source
+    assert 'this._config?.mode === "power"' in source
 
 
 def test_every_language_ships_the_flow_dashboard() -> None:

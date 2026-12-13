@@ -22,6 +22,9 @@
  * draws it without a card of its own, and a `period` ({start, end}) set by the
  * embedding card replaces the energy collection.
  *
+ * Config `mode: power`: the power flowing now instead of a period's energy, from
+ * the site's power sensors and the EV chargers' power, split the same way.
+ *
  * Plain custom element, no build step and no third-party code.
  */
 
@@ -35,13 +38,16 @@ const TEXTS = {
     ev: "EV",
     loading: "Loading…",
     empty: "No energy in the selected period.",
+    emptyPower: "No power is flowing right now.",
     missing: "The Solar Cube energy totals were not found.",
+    missingPower: "The Solar Cube power sensors were not found.",
     error: "The statistics could not be read.",
     table: "Table",
     chart: "Chart",
     from: "From",
     to: "To",
     energy: "Energy",
+    power: "Power",
     share: "Of the source",
     ofSource: "of the source",
     history: "Show the history",
@@ -56,13 +62,16 @@ const TEXTS = {
     ev: "EV",
     loading: "Ładowanie…",
     empty: "Brak energii w wybranym okresie.",
+    emptyPower: "W tej chwili nie płynie żadna moc.",
     missing: "Nie znaleziono liczników energii Solar Cube.",
+    missingPower: "Nie znaleziono czujników mocy Solar Cube.",
     error: "Nie udało się odczytać statystyk.",
     table: "Tabela",
     chart: "Wykres",
     from: "Skąd",
     to: "Dokąd",
     energy: "Energia",
+    power: "Moc",
     share: "Część źródła",
     ofSource: "źródła",
     history: "Pokaż historię",
@@ -115,6 +124,15 @@ const KEYS = {
   evLimit: "ev_phase_limit",
 };
 
+/* solar_cube_key of the power sensors (W) the power mode reads: the battery
+ * positive while discharging, the grid positive while buying. */
+const POWER_KEYS = {
+  pv: "pv_active_power",
+  ess: "ess_active_power",
+  grid: "grid_active_power",
+  home: "consumption_active_power",
+};
+
 const SOURCES = ["pv", "battery", "grid"];
 const SINKS = ["battery", "ev", "home", "grid"];
 // Hourly statistics up to this many days, daily beyond
@@ -164,6 +182,30 @@ function splitBucket(values, evInHome) {
     pv: { battery: pvToBattery, ev: toEv.pv, home: home.pv, grid: pvToGrid },
     battery: { battery: 0, ev: toEv.battery, home: home.battery, grid: batteryToGrid },
     grid: { battery: gridToBattery, ev: toEv.grid, home: home.grid, grid: 0 },
+  };
+}
+
+/* A power sensor's value in W; NaN while it has none. */
+function toWatts(stateObj) {
+  const value = Number.parseFloat(stateObj?.state);
+  if (!Number.isFinite(value)) return Number.NaN;
+  const unit = stateObj.attributes?.unit_of_measurement;
+  return value * (unit === "kW" ? 1000 : unit === "MW" ? 1000000 : 1);
+}
+
+/* The power flowing now as a bucket [kW] for splitBucket, from the site's power
+ * [W]: pv, ess (+ discharging), grid (+ buying) and the EV chargers together. */
+function powerBucket(watts) {
+  const kw = (value) => (Number.isFinite(value) ? value / 1000 : 0);
+  const ess = kw(watts.ess);
+  const grid = kw(watts.grid);
+  return {
+    pv: Math.max(0, kw(watts.pv)),
+    batteryOut: Math.max(0, ess),
+    batteryIn: Math.max(0, -ess),
+    gridIn: Math.max(0, grid),
+    gridOut: Math.max(0, -grid),
+    ev: Math.max(0, kw(watts.ev)),
   };
 }
 
@@ -331,6 +373,10 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._connect();
+    if (this._powerMode) {
+      this._updatePower();
+      return;
+    }
     // Home Assistant sets hass on every state change anywhere; the card only
     // changes with its data, the theme, the language or the entities it finds,
     // and redrawing on every update would drop a tooltip being read.
@@ -376,6 +422,14 @@ class SolarCubeEnergySankeyCard extends CardBase {
   get _t() {
     const lang = (this._hass?.locale?.language || this._hass?.language || "en").toLowerCase();
     return lang.startsWith("pl") ? TEXTS.pl : TEXTS.en;
+  }
+
+  get _powerMode() {
+    return this._config?.mode === "power";
+  }
+
+  get _unit() {
+    return this._powerMode ? "kW" : "kWh";
   }
 
   get _dark() {
@@ -426,6 +480,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (this._connected || !this._hass) return;
     this._connected = true;
     this._connectedAt = Date.now();
+    if (this._powerMode) return;
     if (this._external) {
       // Back on the page: read the embedding card's period again, live if it is.
       const period = this._period;
@@ -486,8 +541,44 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this._fetch();
   }
 
+  /* Power mode: the flows from the power sensors now, redrawn when a value or the
+   * theme or language changes. */
+  _updatePower() {
+    const states = this._hass.states;
+    const found = {};
+    const chargers = [];
+    for (const [entityId, state] of Object.entries(states)) {
+      const attributes = state.attributes || {};
+      if (attributes.solar_cube_charger && attributes.solar_cube_role === "power") chargers.push(entityId);
+      else if (attributes.solar_cube_key && !(attributes.solar_cube_key in found)) found[attributes.solar_cube_key] = entityId;
+    }
+    const ids = {};
+    for (const [field, key] of Object.entries(POWER_KEYS)) {
+      ids[field] = found[key] || (states[`sensor.${key}`] ? `sensor.${key}` : undefined);
+    }
+    chargers.sort();
+    ids.ev = chargers[0];
+    const evLimit = found[KEYS.evLimit] ? states[found[KEYS.evLimit]] : undefined;
+    const evInHome = evLimit?.attributes?.chargers_in_grid_meter !== false;
+    const watts = {
+      pv: toWatts(states[ids.pv]),
+      ess: toWatts(states[ids.ess]),
+      grid: toWatts(states[ids.grid]),
+      ev: chargers.reduce((sum, id) => sum + (Number.isFinite(toWatts(states[id])) ? toWatts(states[id]) : 0), 0),
+    };
+    const missing = !ids.pv && !ids.ess && !ids.grid;
+    const signature = [this._dark, this._hass.locale?.language || this._hass.language, missing, evInHome, chargers.length,
+      ...["pv", "ess", "grid", "ev"].map((field) => (Number.isFinite(watts[field]) ? Math.round(watts[field] / 10) : "x"))].join("|");
+    if (signature === this._signature) return;
+    this._signature = signature;
+    this._state = missing
+      ? { status: "missing" }
+      : { status: "ready", flows: sumBuckets([powerBucket(watts)], evInHome), withEv: chargers.length > 0, ids };
+    this._scheduleRender();
+  }
+
   async _fetch() {
-    if (!this._hass || !this._period) return;
+    if (!this._hass || !this._period || this._powerMode) return;
     const ids = this._entities();
     const fields = ["pv", "batteryOut", "batteryIn", "gridIn", "gridOut", "home", "ev"];
     const statisticIds = fields.map((field) => ids[field]).filter(Boolean);
@@ -555,6 +646,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
   /* The entity whose history a node opens. */
   _nodeEntity(node) {
     const ids = this._state?.ids || {};
+    if (this._powerMode) {
+      return { pv: ids.pv, battery: ids.ess, grid: ids.grid, home: ids.home, ev: ids.ev }[node.id];
+    }
     if (node.id === "pv") return ids.pv;
     if (node.id === "home") return ids.home;
     if (node.id === "ev") return ids.ev;
@@ -568,14 +662,17 @@ class SolarCubeEnergySankeyCard extends CardBase {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
       this.shadowRoot.addEventListener("pointermove", (event) => this._onPointer(event));
-      this.shadowRoot.addEventListener("pointerleave", () => this._hideTip());
+      this.shadowRoot.addEventListener("pointerleave", () => {
+        this._pointer = undefined;
+        this._hideTip();
+      });
     }
     const t = this._t;
     const embedded = this._config.embedded === true;
     const title = embedded ? "" : this._config.title ?? t.title;
     let body;
     const state = this._state || { status: "loading" };
-    if (state.status === "missing") body = `<div class="message">${escapeHtml(t.missing)}</div>`;
+    if (state.status === "missing") body = `<div class="message">${escapeHtml(this._powerMode ? t.missingPower : t.missing)}</div>`;
     else if (state.status === "error") body = `<div class="message">${escapeHtml(t.error)}</div>`;
     else if (state.status !== "ready") body = `<div class="message">${escapeHtml(t.loading)}</div>`;
     else body = this._view === "table" ? this._table(state) : this._chart(state);
@@ -587,6 +684,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>${embedded
       ? `<div class="frame embedded">${inner}</div>`
       : `<ha-card class="frame">${inner}</ha-card>`}`;
+    this._restoreHover();
   }
 
   _layout(state) {
@@ -610,7 +708,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
   _chart(state) {
     const { width, height, box, layout } = this._layout(state);
     if (!(layout.leftTotal > 0) && !(layout.rightTotal > 0)) {
-      return `<div class="message">${escapeHtml(this._t.empty)}</div>`;
+      return `<div class="message">${escapeHtml(this._powerMode ? this._t.emptyPower : this._t.empty)}</div>`;
     }
     const opacity = this._dark ? 0.6 : 0.55;
     this._links = layout.links;
@@ -634,7 +732,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     }).join("");
     const labels = this._labels(layout.left, "left", width, box) + this._labels(layout.right, "right", width, box);
     const t = this._t;
-    const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._format(node.value)} kWh`).join(", ");
+    const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._format(node.value)} ${this._unit}`).join(", ");
     return `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${escapeHtml(t.summary(describe(layout.left), describe(layout.right)))}">
       <defs>${gradients}</defs><g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
   }
@@ -658,7 +756,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
         <title>${escapeHtml(this._t.history)}</title>
         <rect x="${pillX}" y="${top}" width="${pillWidth}" height="${pillHeight}" rx="${pillHeight / 2}" fill="${color}"/>
         <text class="label-name" x="${pillX + pillWidth / 2}" y="${top + 15.5}" text-anchor="middle" fill="${textOn(color)}">${escapeHtml(name)}</text>
-        <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> kWh</tspan></text>
+        <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> ${this._unit}</tspan></text>
         <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
       </g>`;
     }).join("");
@@ -681,11 +779,11 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const share = source && source.value > 0 ? link.value / source.value : 0;
       return `<tr><td>${swatch("left", link.source)}${escapeHtml(this._name(link.source))}</td>
         <td>${swatch("right", link.sink)}${escapeHtml(this._name(link.sink))}</td>
-        <td class="num">${escapeHtml(this._format(link.value))} kWh</td>
+        <td class="num">${escapeHtml(this._format(link.value))} ${this._unit}</td>
         <td class="num">${escapeHtml(this._percent(share))}</td></tr>`;
     }).join("");
     return `<table><thead><tr><th>${escapeHtml(t.from)}</th><th>${escapeHtml(t.to)}</th>
-      <th class="num">${escapeHtml(t.energy)}</th><th class="num">${escapeHtml(t.share)}</th></tr></thead>
+      <th class="num">${escapeHtml(this._powerMode ? t.power : t.energy)}</th><th class="num">${escapeHtml(t.share)}</th></tr></thead>
       <tbody>${rows}</tbody></table>`;
   }
 
@@ -707,7 +805,21 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   _onPointer(event) {
-    const path = event.composedPath();
+    this._pointer = { x: event.clientX, y: event.clientY };
+    this._hover(event.composedPath(), event.clientX, event.clientY);
+  }
+
+  /* After a redraw (power mode, new values) the tooltip under the pointer again. */
+  _restoreHover() {
+    if (!this._pointer || !this.shadowRoot?.elementFromPoint) return;
+    const path = [];
+    for (let element = this.shadowRoot.elementFromPoint(this._pointer.x, this._pointer.y); element; element = element.parentElement) {
+      path.push(element);
+    }
+    this._hover(path, this._pointer.x, this._pointer.y);
+  }
+
+  _hover(path, clientX, clientY) {
     const linkElement = path.find((element) => element.dataset?.link !== undefined);
     const nodeElement = path.find((element) => element.dataset?.node !== undefined);
     this.shadowRoot.querySelectorAll(".link").forEach((element) => {
@@ -720,12 +832,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
       if (link) {
         const share = source && source.value > 0 ? link.value / source.value : 0;
         html = `<b>${escapeHtml(this._name(link.source))} → ${escapeHtml(this._name(link.sink))}</b><br>
-          ${escapeHtml(this._format(link.value))} kWh <span class="muted">· ${escapeHtml(this._percent(share))} ${escapeHtml(this._t.ofSource)}</span>`;
+          ${escapeHtml(this._format(link.value))} ${this._unit} <span class="muted">· ${escapeHtml(this._percent(share))} ${escapeHtml(this._t.ofSource)}</span>`;
       }
     } else if (nodeElement) {
       const node = this._nodes?.[Number(nodeElement.dataset.node)];
       if (node) {
-        html = `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._format(node.value))} kWh <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
+        html = `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._format(node.value))} ${this._unit} <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
       }
     }
     const tip = this.shadowRoot.querySelector(".tip");
@@ -737,8 +849,8 @@ class SolarCubeEnergySankeyCard extends CardBase {
     tip.innerHTML = html;
     tip.hidden = false;
     const card = this.shadowRoot.querySelector(".frame").getBoundingClientRect();
-    const x = event.clientX - card.left;
-    const y = event.clientY - card.top;
+    const x = clientX - card.left;
+    const y = clientY - card.top;
     const tipWidth = tip.offsetWidth;
     tip.style.left = `${Math.min(Math.max(8, x + 12), card.width - tipWidth - 8)}px`;
     tip.style.top = `${Math.max(8, y - tip.offsetHeight - 10)}px`;
@@ -764,5 +876,5 @@ if (typeof customElements !== "undefined" && !customElements.get("solar-cube-ene
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { splitBucket, sumBuckets, bucketsFromStatistics, layoutSankey, spreadLabels, nodeColor, textOn, KEYS, PALETTE };
+  module.exports = { splitBucket, sumBuckets, bucketsFromStatistics, powerBucket, toWatts, layoutSankey, spreadLabels, nodeColor, textOn, KEYS, POWER_KEYS, PALETTE };
 }

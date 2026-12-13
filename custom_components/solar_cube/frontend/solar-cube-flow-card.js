@@ -1,10 +1,11 @@
 /*
  * Solar Cube Flow panel card.
  *
- * The energy flow of a chosen period: its own period selector (day, week, month,
- * year; previous, next, today and a date picker) above the Solar Cube energy
- * flow Sankey (solar-cube-energy-sankey-card, embedded), in the tiles and colours
- * of the EV and HVAC panels.
+ * The site's flows as a Sankey (solar-cube-energy-sankey-card, embedded), in the
+ * tiles and colours of the EV and HVAC panels. A Power / Energy toggle beside the
+ * title: Power (the default) shows the power flowing now; Energy shows the energy
+ * of a chosen period, with a period selector (day, week, month, year; previous,
+ * next, today and a date picker).
  *
  * Periods are calendar periods in the time zone the user's profile asks for
  * (Home Assistant's "server" or the browser's), weeks from the profile's first
@@ -15,7 +16,9 @@
 
 const FLOW_TEXTS = {
   en: {
-    title: "Energy flow",
+    title: "Flow",
+    modes: { power: "Power", energy: "Energy" },
+    mode: "Show",
     units: { day: "Day", week: "Week", month: "Month", year: "Year" },
     today: "Today",
     previous: "Previous period",
@@ -24,7 +27,9 @@ const FLOW_TEXTS = {
     period: "Period",
   },
   pl: {
-    title: "Przepływ energii",
+    title: "Przepływ",
+    modes: { power: "Moc", energy: "Energia" },
+    mode: "Pokaż",
     units: { day: "Dzień", week: "Tydzień", month: "Miesiąc", year: "Rok" },
     today: "Dziś",
     previous: "Poprzedni okres",
@@ -35,6 +40,7 @@ const FLOW_TEXTS = {
 };
 
 const UNITS = ["day", "week", "month", "year"];
+const MODES = ["power", "energy"];
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 // The unit chosen last is kept in the browser
 const UNIT_STORAGE_KEY = "solar-cube-flow-unit";
@@ -135,13 +141,14 @@ const FLOW_STYLE = `
     --sc-line: #0b6e88; --sc-soft: rgba(11, 110, 136, 0.38);
     --sc-face: rgba(11, 110, 136, 0.05); --sc-face-2: rgba(11, 110, 136, 0.11); --sc-face-3: rgba(11, 110, 136, 0.18);
     --sc-tile: color-mix(in srgb, var(--primary-text-color, #212121) 3%, var(--card-background-color, #fff));
-    --sc-border: rgba(11, 110, 136, 0.16); --sc-on-line: #ffffff;
+    --sc-border: rgba(11, 110, 136, 0.16); --sc-on-line: #ffffff; --sc-toggle: #ffffff;
   }
   ha-card.dark {
     --sc-line: #5fd3ec; --sc-soft: rgba(95, 211, 236, 0.4);
     --sc-face: rgba(95, 211, 236, 0.06); --sc-face-2: rgba(95, 211, 236, 0.12); --sc-face-3: rgba(95, 211, 236, 0.2);
     --sc-tile: color-mix(in srgb, #5fd3ec 5%, var(--card-background-color, #1c1c1c));
     --sc-border: rgba(95, 211, 236, 0.2); --sc-on-line: #0b1f24;
+    --sc-toggle: color-mix(in srgb, #ffffff 9%, var(--card-background-color, #1c1c1c));
   }
   .columns { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
   .column {
@@ -149,12 +156,18 @@ const FLOW_STYLE = `
     background: var(--secondary-background-color); background: var(--sc-tile); border: 1px solid var(--sc-border);
   }
   .dark .column { background-image: radial-gradient(120% 55% at 50% 0%, rgba(95, 211, 236, 0.07), transparent 70%); }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
-  .heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .heading ha-icon { --mdc-icon-size: 26px; color: var(--sc-line); }
-  .name { font-weight: 600; letter-spacing: 0.02em; font-size: 18px; }
-  .range { color: var(--secondary-text-color); font-size: 14px; margin-top: 2px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; min-height: 44px; }
+  .heading { display: flex; align-items: center; gap: 16px; min-width: 0; }
+  .name { font-weight: 600; letter-spacing: 0.02em; font-size: 20px; }
+  /* Power / Energy: the Solar Cube design's pill toggle */
+  .mode { display: inline-flex; gap: 2px; padding: 4px; border-radius: 999px; background: var(--sc-toggle); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1); }
+  .mode button { font: inherit; font-size: 15px; font-weight: 700; border: 0; border-radius: 999px; padding: 7px 18px; background: none; color: var(--secondary-text-color); cursor: pointer; }
+  .mode button[data-mode="power"][aria-pressed="true"] { background: linear-gradient(90deg, #ffd43b, #ffa920); color: #1f1f1f; }
+  .mode button[data-mode="energy"][aria-pressed="true"] { background: linear-gradient(90deg, #ee8a3c, #c0392b); color: #ffffff; }
+  .mode button:not([aria-pressed="true"]):hover { color: var(--primary-text-color); }
+  .range { min-width: 9em; text-align: center; font-size: 14px; color: var(--primary-text-color); padding: 0 4px; }
   .range::first-letter { text-transform: uppercase; }
+  [hidden] { display: none !important; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .units { display: inline-flex; border: 1px solid var(--sc-soft); border-radius: 18px; overflow: hidden; }
   .units button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer; }
@@ -186,7 +199,7 @@ class SolarCubeFlowCard extends FlowCardBase {
   set hass(hass) {
     this._hass = hass;
     if (!this._start) this._init();
-    if (this._sankey) this._sankey.hass = hass;
+    for (const sankey of Object.values(this._sankeys || {})) sankey.hass = hass;
     const signature = `${this._dark}|${this._lang}|${this._timeZone}`;
     if (signature !== this._signature) {
       this._signature = signature;
@@ -263,6 +276,8 @@ class SolarCubeFlowCard extends FlowCardBase {
       // Storage blocked: the configured or default unit
     }
     this._unit = UNITS.includes(unit) ? unit : "day";
+    // Power first, every time the panel opens
+    this._mode = MODES.includes(this._config?.mode) ? this._config.mode : "power";
     this._start = periodStart(this._unit, this._today(), this._firstWeekday);
   }
 
@@ -278,7 +293,7 @@ class SolarCubeFlowCard extends FlowCardBase {
 
   /* A period that includes now moves on with it, e.g. at midnight to the new day. */
   _checkRollover() {
-    if (!this._start || !this._following) return;
+    if (!this._start || !this._following || this._mode !== "energy") return;
     const current = periodStart(this._unit, this._today(), this._firstWeekday);
     if (current.year !== this._start.year || current.month !== this._start.month || current.day !== this._start.day) {
       this._select(this._unit, current);
@@ -324,20 +339,24 @@ class SolarCubeFlowCard extends FlowCardBase {
         <ha-card>
           <div class="columns">
             <section class="column toolbar"></section>
-            <section class="column flow"></section>
+            <section class="column flow"><div class="power"></div><div class="energy" hidden></div></section>
           </div>
         </ha-card>`;
     }
     // The Sankey card is a script of its own and may load after this one; values set
     // on an element before its class is defined would hide the class's setters.
-    if (!this._sankey) {
-      if (customElements.get(SANKEY_TAG)) {
-        this._sankey = document.createElement(SANKEY_TAG);
-        this._sankey.setConfig({ embedded: true, height: this._config?.height || SANKEY_HEIGHT });
-        this.shadowRoot.querySelector(".flow").appendChild(this._sankey);
-      } else if (!this._waiting) {
-        this._waiting = customElements.whenDefined(SANKEY_TAG).then(() => this._render());
+    // The energy one is made the first time Energy is chosen.
+    if (customElements.get(SANKEY_TAG)) {
+      this._sankeys = this._sankeys || {};
+      for (const mode of this._mode === "energy" ? MODES : ["power"]) {
+        if (this._sankeys[mode]) continue;
+        const sankey = document.createElement(SANKEY_TAG);
+        sankey.setConfig({ embedded: true, mode, height: this._config?.height || SANKEY_HEIGHT });
+        this.shadowRoot.querySelector(`.flow .${mode}`).appendChild(sankey);
+        this._sankeys[mode] = sankey;
       }
+    } else if (!this._waiting) {
+      this._waiting = customElements.whenDefined(SANKEY_TAG).then(() => this._render());
     }
     const t = this._t;
     this.shadowRoot.querySelector("ha-card").className = this._dark ? "dark" : "light";
@@ -346,37 +365,44 @@ class SolarCubeFlowCard extends FlowCardBase {
     this._following = this._includesNow();
     const today = wallClock(now, this._timeZone);
     const max = `${today.year}-${String(today.month + 1).padStart(2, "0")}-${String(today.day).padStart(2, "0")}`;
+    const energy = this._mode === "energy";
     const units = UNITS.map((unit) => `<button type="button" data-unit="${unit}" aria-pressed="${unit === this._unit}">${flowEscape(t.units[unit])}</button>`).join("");
+    const modes = MODES.map((mode) => `<button type="button" data-mode="${mode}" aria-pressed="${mode === this._mode}">${flowEscape(t.modes[mode])}</button>`).join("");
     this.shadowRoot.querySelector(".toolbar").innerHTML = `
       <div class="bar">
         <div class="heading">
-          <ha-icon icon="mdi:chart-sankey"></ha-icon>
-          <div>
-            <div class="name">${flowEscape(this._config?.title || t.title)}</div>
-            <div class="range" aria-live="polite">${flowEscape(this._label())}</div>
-          </div>
+          <div class="name">${flowEscape(this._config?.title || t.title)}</div>
+          <div class="mode" role="group" aria-label="${flowEscape(t.mode)}">${modes}</div>
         </div>
-        <div class="controls">
+        <div class="controls"${energy ? "" : " hidden"}>
           <div class="units" role="group" aria-label="${flowEscape(t.period)}">${units}</div>
           <div class="nav">
             <button type="button" data-step="-1" aria-label="${flowEscape(t.previous)}" title="${flowEscape(t.previous)}">${icon("previous")}</button>
+            <div class="range" aria-live="polite">${flowEscape(this._label())}</div>
+            <button type="button" data-step="1" aria-label="${flowEscape(t.next)}" title="${flowEscape(t.next)}"${range.end.getTime() > now.getTime() ? " disabled" : ""}>${icon("next")}</button>
             <button type="button" class="today" data-today="1" aria-pressed="${this._following}">${flowEscape(t.today)}</button>
             <label class="pick" title="${flowEscape(t.pick)}"><input type="date" max="${max}" aria-label="${flowEscape(t.pick)}">${icon("calendar")}</label>
-            <button type="button" data-step="1" aria-label="${flowEscape(t.next)}" title="${flowEscape(t.next)}"${range.end.getTime() > now.getTime() ? " disabled" : ""}>${icon("next")}</button>
           </div>
         </div>
       </div>`;
-    if (this._sankey) {
-      this._sankey.hass = this._hass;
-      this._sankey.period = { start: range.start, end: new Date(range.end.getTime() - 1) };
+    this.shadowRoot.querySelector(".flow .power").hidden = energy;
+    this.shadowRoot.querySelector(".flow .energy").hidden = !energy;
+    const sankeys = this._sankeys || {};
+    if (sankeys.power) sankeys.power.hass = this._hass;
+    if (sankeys.energy) {
+      sankeys.energy.hass = this._hass;
+      sankeys.energy.period = { start: range.start, end: new Date(range.end.getTime() - 1) };
     }
   }
 
   _onClick(event) {
     const path = event.composedPath();
-    const button = path.find((element) => element.dataset && (element.dataset.unit || element.dataset.step || element.dataset.today));
+    const button = path.find((element) => element.dataset && (element.dataset.mode || element.dataset.unit || element.dataset.step || element.dataset.today));
     if (!button || button.disabled) return;
-    if (button.dataset.unit) {
+    if (button.dataset.mode) {
+      this._mode = button.dataset.mode;
+      this._render();
+    } else if (button.dataset.unit) {
       // The new unit's period that contains the first day of the current one
       this._select(button.dataset.unit, this._start);
     } else if (button.dataset.today) {

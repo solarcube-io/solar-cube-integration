@@ -78,4 +78,18 @@ assert.strictEqual(m.textOn(m.PALETTE.home), "#ffffff");
 for (const key of ["pv", "batteryOut", "gridIn", "batteryIn", "ev", "gridOut"]) {
   assert.strictEqual(m.textOn(m.PALETTE[key]), "#1a1a1a", key);
 }
+// Power mode: the sensors' signs (battery + discharging, grid + buying) and units
+let pb = m.powerBucket({ pv: 4200, ess: -1500, grid: -800, ev: 900 });
+close(pb.pv, 4.2, "pv kW"); close(pb.batteryIn, 1.5, "charging"); close(pb.batteryOut, 0, "not discharging");
+close(pb.gridOut, 0.8, "selling"); close(pb.gridIn, 0, "not buying"); close(pb.ev, 0.9, "ev kW");
+pb = m.powerBucket({ pv: Number.NaN, ess: 2000, grid: 3000, ev: Number.NaN });
+close(pb.pv, 0, "no pv value"); close(pb.batteryOut, 2, "discharging"); close(pb.gridIn, 3, "buying"); close(pb.ev, 0, "no chargers");
+let pf = m.sumBuckets([m.powerBucket({ pv: 4200, ess: -1500, grid: -800, ev: 900 })], true);
+close(pf.pv.battery, 1.5, "pv charges the battery"); close(pf.pv.grid, 0.8, "pv exported");
+close(pf.pv.ev, 0.9, "ev from pv"); close(pf.pv.home, 1.0, "the rest to the house");
+close(m.toWatts({ state: "1.5", attributes: { unit_of_measurement: "kW" } }), 1500, "kW to W");
+close(m.toWatts({ state: "-800", attributes: { unit_of_measurement: "W" } }), -800, "W kept, sign kept");
+assert.ok(Number.isNaN(m.toWatts({ state: "unavailable", attributes: {} })), "unavailable is NaN");
+assert.ok(Number.isNaN(m.toWatts(undefined)), "a missing entity is NaN");
+
 console.log("all flow/layout checks passed");
