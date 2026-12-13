@@ -16,7 +16,8 @@
           "run_frontend_installer": "Automatically download the required dashboard cards (recommended)",
           "configure_energy_dashboard": "Configure Home Assistant Energy dashboard",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
-          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)"
+          "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)",
+          "dashboard_flow": "Add the Solar Cube Flow panel (energy flow of a chosen period)"
         }
       },
       "reauth_confirm": {
@@ -58,6 +59,7 @@
           "reapply_dashboards": "Restore the built-in dashboards (replaces your own changes)",
           "dashboard_ev": "Add the Solar Cube EV panel (EV chargers)",
           "dashboard_hvac": "Add the Solar Cube HVAC panel (heat pumps and air conditioners)",
+          "dashboard_flow": "Add the Solar Cube Flow panel (energy flow of a chosen period)",
           "ev_phase_limit_a": "EV and HVAC panels: grid current per phase in A (0 = from the grid connection power in the profile)",
           "ev_chargers_in_grid_meter": "EV panel: the grid meter measures the chargers",
           "ev_charge_energy_kwh": "EV panel: energy of one charge of the car in kWh (0 = from the Solar Cube plan)",

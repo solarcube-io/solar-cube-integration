@@ -16,7 +16,8 @@
           "run_frontend_installer": "Automatycznie pobierz wymagane karty dashboardów (zalecane)",
           "configure_energy_dashboard": "Skonfiguruj pulpit Energii (Home Assistant)",
           "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
-          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)"
+          "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)",
+          "dashboard_flow": "Dodaj panel Solar Cube Flow (przepływ energii w wybranym okresie)"
         }
       },
       "reauth_confirm": {
@@ -58,6 +59,7 @@
           "reapply_dashboards": "Przywróć wbudowane dashboardy (nadpisze Twoje zmiany)",
           "dashboard_ev": "Dodaj panel Solar Cube EV (ładowarki samochodów)",
           "dashboard_hvac": "Dodaj panel Solar Cube HVAC (pompy ciepła i klimatyzatory)",
+          "dashboard_flow": "Dodaj panel Solar Cube Flow (przepływ energii w wybranym okresie)",
           "ev_phase_limit_a": "Panele EV i HVAC: prąd przyłącza na fazę w A (0 = z mocy przyłącza w profilu)",
           "ev_chargers_in_grid_meter": "Panel EV: ładowarki są objęte licznikiem przyłącza",
           "ev_charge_energy_kwh": "Panel EV: energia jednego ładowania auta w kWh (0 = z planu Solar Cube)",

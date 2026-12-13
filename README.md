@@ -143,7 +143,7 @@ automation:
 
 ## Optional panels
 
-Two dashboards are off by default and can be ticked in the setup form or later in the integration's options. Unticking one removes the dashboard again, if the integration created it. Both are display only: nothing is written to the chargers or heating devices.
+Three dashboards are off by default and can be ticked in the setup form or later in the integration's options. Unticking one removes the dashboard again, if the integration created it. All three are display only: nothing is written to the chargers, heating devices or anything else.
 
 - **Solar Cube EV** (`dashboard_ev`): the grid connection with its phases, the Solar Cube EMS with hems_agent's EV charging advice and plan, the house load, and up to three chargers (power, current, status, charging start and estimated end). Each OpenEMS charger becomes a device with its own entities as soon as it appears. Related options:
   - `ev_chargers_in_grid_meter`: whether the grid meter measures the chargers (automatic from the site profile, yes or no). Where it does not, the panel and the energy flow card add the chargers to the grid connection.
@@ -151,7 +151,9 @@ Two dashboards are off by default and can be ticked in the setup form or later i
   - `ev_charge_energy_kwh`: the energy of one charge of the car (0 = from the Solar Cube plan).
 - **Solar Cube HVAC** (`dashboard_hvac`): the same top row with the heating and hot water advice, then one card per heating device OpenEMS has: heat pumps and air conditioners, hot water cylinders and fuel boilers, found by their channels. `hvac_heat_pump_type` and `hvac_heating_system` label them when the channels and the profile do not say.
 
-The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`) and the energy flow card are served by the integration itself, so they need no download.
+- **Solar Cube Flow** (`dashboard_flow`): the energy flow of a chosen day, week, month or year, with its own period selector (previous, next, today and a date picker). Periods follow the time zone and first weekday of the user's profile; a period that includes now moves on by itself at its end.
+
+The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`, `solar-cube-flow-card`) and the energy flow card are served by the integration itself, so they need no download.
 
 ## Installing without HACS
 

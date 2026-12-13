@@ -65,7 +65,12 @@ OPT_FRONTEND_DEPS_REVISION: Final = "_frontend_deps_revision"
 # again when it is unticked.
 CONF_DASHBOARD_EV: Final = "dashboard_ev"
 CONF_DASHBOARD_HVAC: Final = "dashboard_hvac"
-OPTIONAL_DASHBOARD_OPTIONS: Final = (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC)
+CONF_DASHBOARD_FLOW: Final = "dashboard_flow"
+OPTIONAL_DASHBOARD_OPTIONS: Final = (
+    CONF_DASHBOARD_EV,
+    CONF_DASHBOARD_HVAC,
+    CONF_DASHBOARD_FLOW,
+)
 
 # Current per phase (A) the EV and HVAC panels scale the grid phases to. 0 =
 # derived from the grid connection power in the hems profile (kW / 3 / 230 V).
@@ -135,6 +140,7 @@ FRONTEND_CARDS: Final = (
     "solar-cube-ev-card.js",
     "solar-cube-hvac-card.js",
     "solar-cube-energy-sankey-card.js",
+    "solar-cube-flow-card.js",
 )
 DATA_FRONTEND_REGISTERED: Final = f"{DOMAIN}_frontend_registered"
 
@@ -185,6 +191,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "filename": "hvac_solar_cube.yaml",
             "option": CONF_DASHBOARD_HVAC,
         },
+        {
+            "url_path": "solar-cube-flow",
+            "title": "Solar Cube Flow",
+            "icon": "mdi:chart-sankey",
+            "filename": "flow_solar_cube.yaml",
+            "option": CONF_DASHBOARD_FLOW,
+        },
     ),
     "pl": (
         {
@@ -218,6 +231,13 @@ DASHBOARD_SPECS: Final[dict[str, tuple[dict[str, str], ...]]] = {
             "icon": "mdi:heat-pump",
             "filename": "hvac_solar_cube.yaml",
             "option": CONF_DASHBOARD_HVAC,
+        },
+        {
+            "url_path": "solar-cube-flow",
+            "title": "Solar Cube Flow",
+            "icon": "mdi:chart-sankey",
+            "filename": "flow_solar_cube.yaml",
+            "option": CONF_DASHBOARD_FLOW,
         },
     ),
 }

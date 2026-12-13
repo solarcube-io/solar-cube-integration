@@ -90,6 +90,7 @@ class TestUserFlow:
     async def test_optional_panels_are_unticked(self, hass) -> None:
         from custom_components.solar_cube.const import (
             CONF_DASHBOARD_EV,
+            CONF_DASHBOARD_FLOW,
             CONF_DASHBOARD_HVAC,
         )
 
@@ -97,7 +98,7 @@ class TestUserFlow:
             DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
         schema = result["data_schema"].schema
-        for option in (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC):
+        for option in (CONF_DASHBOARD_EV, CONF_DASHBOARD_HVAC, CONF_DASHBOARD_FLOW):
             key = next(k for k in schema if k == option)
             assert key.default() is False
 
@@ -259,6 +260,7 @@ class TestOptionsFlow:
         )
         assert result["data"][CONF_DASHBOARD_HVAC] is True
         assert result["data"]["dashboard_ev"] is False
+        assert result["data"]["dashboard_flow"] is False
         # Not chosen: both HVAC choices stay automatic.
         assert result["data"]["hvac_heat_pump_type"] == "auto"
         assert result["data"]["hvac_heating_system"] == "auto"

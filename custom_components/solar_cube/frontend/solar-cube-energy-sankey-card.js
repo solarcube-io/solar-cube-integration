@@ -18,6 +18,10 @@
  * The entities are found through the solar_cube_key attribute the integration
  * puts on them, so renamed entity ids do not matter.
  *
+ * Embedded in another card (the Solar Cube Flow panel): config `embedded: true`
+ * draws it without a card of its own, and a `period` ({start, end}) set by the
+ * embedding card replaces the energy collection.
+ *
  * Plain custom element, no build step and no third-party code.
  */
 
@@ -281,6 +285,9 @@ function escapeHtml(value) {
 const STYLE = `
   :host { display: block; }
   ha-card { padding: 0 16px 16px; position: relative; overflow: hidden; }
+  .frame.embedded { position: relative; }
+  .embedded .head { justify-content: flex-end; padding: 0 0 4px; }
+  .embedded .toggle { color: var(--sc-line, var(--secondary-text-color)); border-color: var(--sc-border, var(--divider-color, #e0e0e0)); background: var(--sc-face, none); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 0 8px; }
   .title { font-size: var(--ha-card-header-font-size, 24px); color: var(--ha-card-header-color, var(--primary-text-color)); line-height: 1.2; }
   .toggle { font: inherit; font-size: 13px; color: var(--secondary-text-color); background: none; border: 1px solid var(--divider-color, #e0e0e0); border-radius: 14px; padding: 3px 12px; cursor: pointer; }
@@ -312,6 +319,14 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this._view = "chart";
   }
 
+  /* The period an embedding card chose: the energy collection is no longer
+   * followed. */
+  set period(value) {
+    this._external = true;
+    this._stopWatching();
+    if (value?.start) this._setPeriod(value.start, value.end);
+  }
+
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
@@ -338,11 +353,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   disconnectedCallback() {
-    this._unsubscribe?.();
-    this._unsubscribe = undefined;
-    this._subscribed = undefined;
-    window.clearInterval(this._watchTimer);
-    this._watchTimer = undefined;
+    this._stopWatching();
     window.clearInterval(this._liveTimer);
     this._liveTimer = undefined;
     this._resize?.disconnect();
@@ -415,12 +426,27 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (this._connected || !this._hass) return;
     this._connected = true;
     this._connectedAt = Date.now();
+    if (this._external) {
+      // Back on the page: read the embedding card's period again, live if it is.
+      const period = this._period;
+      this._period = undefined;
+      if (period) this._setPeriod(period.start, period.end);
+      return;
+    }
     this._watch();
     this._watchTimer = window.setInterval(() => this._watch(), WATCH_MS);
   }
 
+  _stopWatching() {
+    this._unsubscribe?.();
+    this._unsubscribe = undefined;
+    this._subscribed = undefined;
+    window.clearInterval(this._watchTimer);
+    this._watchTimer = undefined;
+  }
+
   _watch() {
-    if (!this._connected) return;
+    if (!this._connected || this._external) return;
     const collection = this._collection();
     if (collection && collection !== this._subscribed) {
       this._unsubscribe?.();
@@ -545,7 +571,8 @@ class SolarCubeEnergySankeyCard extends CardBase {
       this.shadowRoot.addEventListener("pointerleave", () => this._hideTip());
     }
     const t = this._t;
-    const title = this._config.title ?? t.title;
+    const embedded = this._config.embedded === true;
+    const title = embedded ? "" : this._config.title ?? t.title;
     let body;
     const state = this._state || { status: "loading" };
     if (state.status === "missing") body = `<div class="message">${escapeHtml(t.missing)}</div>`;
@@ -555,16 +582,16 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const toggle = state.status === "ready"
       ? `<button class="toggle" data-toggle="1">${escapeHtml(this._view === "table" ? t.chart : t.table)}</button>`
       : "";
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
-      <ha-card>
-        <div class="head"><div class="title">${escapeHtml(title)}</div>${toggle}</div>
-        ${body}
-        <div class="tip" hidden></div>
-      </ha-card>`;
+    const head = `<div class="head">${title ? `<div class="title">${escapeHtml(title)}</div>` : ""}${toggle}</div>`;
+    const inner = `${head}${body}<div class="tip" hidden></div>`;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${embedded
+      ? `<div class="frame embedded">${inner}</div>`
+      : `<ha-card class="frame">${inner}</ha-card>`}`;
   }
 
   _layout(state) {
-    const width = Math.max(300, Math.round(this.clientWidth || this.getBoundingClientRect?.().width || 480) - 32);
+    const padding = this._config.embedded === true ? 0 : 32;
+    const width = Math.max(300, Math.round(this.clientWidth || this.getBoundingClientRect?.().width || 480) - padding);
     const height = Math.max(240, Number(this._config.height) || 340);
     const labelWidth = Math.min(150, Math.max(92, width * 0.27));
     const bar = 12;
@@ -709,7 +736,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     }
     tip.innerHTML = html;
     tip.hidden = false;
-    const card = this.shadowRoot.querySelector("ha-card").getBoundingClientRect();
+    const card = this.shadowRoot.querySelector(".frame").getBoundingClientRect();
     const x = event.clientX - card.left;
     const y = event.clientY - card.top;
     const tipWidth = tip.offsetWidth;

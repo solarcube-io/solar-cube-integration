@@ -1,0 +1,409 @@
+/*
+ * Solar Cube Flow panel card.
+ *
+ * The energy flow of a chosen period: its own period selector (day, week, month,
+ * year; previous, next, today and a date picker) above the Solar Cube energy
+ * flow Sankey (solar-cube-energy-sankey-card, embedded), in the tiles and colours
+ * of the EV and HVAC panels.
+ *
+ * Periods are calendar periods in the time zone the user's profile asks for
+ * (Home Assistant's "server" or the browser's), weeks from the profile's first
+ * weekday. A period that includes now moves on by itself at its end.
+ *
+ * Plain custom element, no build step and no third-party code.
+ */
+
+const FLOW_TEXTS = {
+  en: {
+    title: "Energy flow",
+    units: { day: "Day", week: "Week", month: "Month", year: "Year" },
+    today: "Today",
+    previous: "Previous period",
+    next: "Next period",
+    pick: "Choose a date",
+    period: "Period",
+  },
+  pl: {
+    title: "Przepływ energii",
+    units: { day: "Dzień", week: "Tydzień", month: "Miesiąc", year: "Rok" },
+    today: "Dziś",
+    previous: "Poprzedni okres",
+    next: "Następny okres",
+    pick: "Wybierz datę",
+    period: "Okres",
+  },
+};
+
+const UNITS = ["day", "week", "month", "year"];
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+// The unit chosen last is kept in the browser
+const UNIT_STORAGE_KEY = "solar-cube-flow-unit";
+// How often a period that includes now is checked for its end
+const ROLLOVER_CHECK_MS = 60 * 1000;
+const SANKEY_HEIGHT = 440;
+const SANKEY_TAG = "solar-cube-energy-sankey-card";
+
+/* A calendar date {year, month (0-11), day}, normalised (day 0 = the last day of
+ * the month before, month 12 = January of the year after, ...). */
+function civil(year, month, day) {
+  const date = new Date(Date.UTC(year, month, day));
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth(), day: date.getUTCDate() };
+}
+
+/* The first day of the `unit` period that contains the calendar date `date`;
+ * weeks start on `firstWeekday` (0 = Sunday ... 6 = Saturday). */
+function periodStart(unit, date, firstWeekday = 1) {
+  if (unit === "year") return civil(date.year, 0, 1);
+  if (unit === "month") return civil(date.year, date.month, 1);
+  if (unit === "week") {
+    const weekday = new Date(Date.UTC(date.year, date.month, date.day)).getUTCDay();
+    return civil(date.year, date.month, date.day - ((weekday - firstWeekday + 7) % 7));
+  }
+  return civil(date.year, date.month, date.day);
+}
+
+/* The first day of the period `steps` periods after the one starting at `start`. */
+function shiftPeriod(unit, start, steps) {
+  if (unit === "year") return civil(start.year + steps, 0, 1);
+  if (unit === "month") return civil(start.year, start.month + steps, 1);
+  if (unit === "week") return civil(start.year, start.month, start.day + 7 * steps);
+  return civil(start.year, start.month, start.day + steps);
+}
+
+const wallFormatters = new Map();
+
+/* The calendar date and time an instant shows in `timeZone`. */
+function wallClock(date, timeZone) {
+  let formatter = wallFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric",
+    });
+    wallFormatters.set(timeZone, formatter);
+  }
+  const parts = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== "literal") parts[part.type] = Number(part.value);
+  }
+  return {
+    year: parts.year, month: parts.month - 1, day: parts.day,
+    hour: parts.hour % 24, minute: parts.minute, second: parts.second,
+  };
+}
+
+/* The instant the calendar date `date` begins in `timeZone`. */
+function zonedMidnight(date, timeZone) {
+  const wanted = Date.UTC(date.year, date.month, date.day);
+  let guess = wanted;
+  // Two corrections are enough for any offset; a third covers a change of offset
+  // between the guesses.
+  for (let i = 0; i < 3; i += 1) {
+    const shown = wallClock(new Date(guess), timeZone);
+    const diff = Date.UTC(shown.year, shown.month, shown.day, shown.hour, shown.minute, shown.second) - wanted;
+    if (diff === 0) break;
+    guess -= diff;
+  }
+  return new Date(guess);
+}
+
+/* The instants [start, end) of the `unit` period starting on the date `start`. */
+function periodRange(unit, start, timeZone) {
+  return {
+    start: zonedMidnight(start, timeZone),
+    end: zonedMidnight(shiftPeriod(unit, start, 1), timeZone),
+  };
+}
+
+function flowEscape(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+/* Material Design Icons paths, so the controls need no icon set. */
+const ICONS = {
+  previous: "M15.41,16.58L10.83,12L15.41,7.41L14,6L8,12L14,18L15.41,16.58Z",
+  next: "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z",
+  calendar: "M19,19H5V8H19M16,1V3H8V1H6V3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3H18V1M17,12H12V17H17V12Z",
+};
+
+const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+
+const FLOW_STYLE = `
+  :host { display: block; }
+  ha-card { display: block; padding: 12px; background: var(--ha-card-background, var(--card-background-color)); }
+  ha-card.light {
+    --sc-line: #0b6e88; --sc-soft: rgba(11, 110, 136, 0.38);
+    --sc-face: rgba(11, 110, 136, 0.05); --sc-face-2: rgba(11, 110, 136, 0.11); --sc-face-3: rgba(11, 110, 136, 0.18);
+    --sc-tile: color-mix(in srgb, var(--primary-text-color, #212121) 3%, var(--card-background-color, #fff));
+    --sc-border: rgba(11, 110, 136, 0.16); --sc-on-line: #ffffff;
+  }
+  ha-card.dark {
+    --sc-line: #5fd3ec; --sc-soft: rgba(95, 211, 236, 0.4);
+    --sc-face: rgba(95, 211, 236, 0.06); --sc-face-2: rgba(95, 211, 236, 0.12); --sc-face-3: rgba(95, 211, 236, 0.2);
+    --sc-tile: color-mix(in srgb, #5fd3ec 5%, var(--card-background-color, #1c1c1c));
+    --sc-border: rgba(95, 211, 236, 0.2); --sc-on-line: #0b1f24;
+  }
+  .columns { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .column {
+    border-radius: 14px; padding: 14px; color: var(--primary-text-color); display: flex; flex-direction: column; gap: 10px;
+    background: var(--secondary-background-color); background: var(--sc-tile); border: 1px solid var(--sc-border);
+  }
+  .dark .column { background-image: radial-gradient(120% 55% at 50% 0%, rgba(95, 211, 236, 0.07), transparent 70%); }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+  .heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .heading ha-icon { --mdc-icon-size: 26px; color: var(--sc-line); }
+  .name { font-weight: 600; letter-spacing: 0.02em; font-size: 18px; }
+  .range { color: var(--secondary-text-color); font-size: 14px; margin-top: 2px; }
+  .range::first-letter { text-transform: uppercase; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .units { display: inline-flex; border: 1px solid var(--sc-soft); border-radius: 18px; overflow: hidden; }
+  .units button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer; }
+  .units button + button { border-left: 1px solid var(--sc-border); }
+  .units button[aria-pressed="true"] { background: var(--sc-line); color: var(--sc-on-line); font-weight: 600; }
+  .units button:not([aria-pressed="true"]):hover { background: var(--sc-face-2); }
+  .nav { display: inline-flex; align-items: center; gap: 4px; }
+  .nav button, .nav .pick { box-sizing: border-box; font: inherit; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    min-width: 32px; height: 32px; padding: 0 8px; border-radius: 16px; border: 1px solid var(--sc-border); background: var(--sc-face); color: var(--sc-line); cursor: pointer; }
+  .nav button:hover:not(:disabled), .nav .pick:hover { background: var(--sc-face-3); }
+  .nav button:disabled { opacity: 0.38; cursor: default; }
+  .nav button.today[aria-pressed="true"] { border-color: var(--sc-line); }
+  .nav svg { width: 20px; height: 20px; fill: currentColor; }
+  .pick { position: relative; }
+  .pick input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; border: 0; padding: 0; cursor: pointer; }
+  .pick input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  button:focus-visible, .pick input:focus-visible + svg { outline: 2px solid var(--sc-line); outline-offset: 2px; }
+  @media (max-width: 600px) { .bar { flex-direction: column; align-items: stretch; } .controls { justify-content: space-between; } }
+`;
+
+// Outside a browser (the unit tests in Node) only the functions above are used.
+const FlowCardBase = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+
+class SolarCubeFlowCard extends FlowCardBase {
+  setConfig(config) {
+    this._config = { ...(config || {}) };
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._start) this._init();
+    if (this._sankey) this._sankey.hass = hass;
+    const signature = `${this._dark}|${this._lang}|${this._timeZone}`;
+    if (signature !== this._signature) {
+      this._signature = signature;
+      this._render();
+    }
+  }
+
+  connectedCallback() {
+    if (!this._rollover) this._rollover = window.setInterval(() => this._checkRollover(), ROLLOVER_CHECK_MS);
+  }
+
+  disconnectedCallback() {
+    window.clearInterval(this._rollover);
+    this._rollover = undefined;
+  }
+
+  getCardSize() {
+    return 9;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: "auto" };
+  }
+
+  static getStubConfig() {
+    return {};
+  }
+
+  get _lang() {
+    return (this._hass?.locale?.language || this._hass?.language || "en").toLowerCase();
+  }
+
+  get _t() {
+    return this._lang.startsWith("pl") ? FLOW_TEXTS.pl : FLOW_TEXTS.en;
+  }
+
+  get _dark() {
+    const themeDark = this._hass?.themes?.darkMode;
+    if (typeof themeDark === "boolean") return themeDark;
+    return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  }
+
+  /* The time zone the user's profile asks dates to be shown in. */
+  get _timeZone() {
+    const browser = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return this._hass?.locale?.time_zone === "server" && this._hass?.config?.time_zone
+      ? this._hass.config.time_zone
+      : browser;
+  }
+
+  /* 0 = Sunday ... 6 = Saturday: the profile's choice, else the language's. */
+  get _firstWeekday() {
+    const chosen = WEEKDAYS.indexOf(this._hass?.locale?.first_weekday);
+    if (chosen >= 0) return chosen;
+    try {
+      const locale = new Intl.Locale(this._lang);
+      const info = locale.getWeekInfo?.() || locale.weekInfo;
+      if (info?.firstDay) return info.firstDay % 7;
+    } catch (err) {
+      // An unknown language: Monday
+    }
+    return 1;
+  }
+
+  _today() {
+    return wallClock(new Date(), this._timeZone);
+  }
+
+  _init() {
+    let unit = this._config?.period;
+    try {
+      unit = window.localStorage?.getItem(UNIT_STORAGE_KEY) || unit;
+    } catch (err) {
+      // Storage blocked: the configured or default unit
+    }
+    this._unit = UNITS.includes(unit) ? unit : "day";
+    this._start = periodStart(this._unit, this._today(), this._firstWeekday);
+  }
+
+  _range() {
+    return periodRange(this._unit, this._start, this._timeZone);
+  }
+
+  _includesNow() {
+    const { start, end } = this._range();
+    const now = Date.now();
+    return start.getTime() <= now && now < end.getTime();
+  }
+
+  /* A period that includes now moves on with it, e.g. at midnight to the new day. */
+  _checkRollover() {
+    if (!this._start || !this._following) return;
+    const current = periodStart(this._unit, this._today(), this._firstWeekday);
+    if (current.year !== this._start.year || current.month !== this._start.month || current.day !== this._start.day) {
+      this._select(this._unit, current);
+    }
+  }
+
+  _select(unit, start) {
+    this._unit = unit;
+    this._start = periodStart(unit, start, this._firstWeekday);
+    try {
+      window.localStorage?.setItem(UNIT_STORAGE_KEY, unit);
+    } catch (err) {
+      // Storage blocked: the unit is not remembered
+    }
+    this._render();
+  }
+
+  _label() {
+    const { start, end } = this._range();
+    const timeZone = this._timeZone;
+    const lang = this._lang;
+    const lastDay = new Date(end.getTime() - 1);
+    if (this._unit === "day") {
+      return new Intl.DateTimeFormat(lang, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone }).format(start);
+    }
+    if (this._unit === "week") {
+      const format = new Intl.DateTimeFormat(lang, { day: "numeric", month: "short", year: "numeric", timeZone });
+      return format.formatRange ? format.formatRange(start, lastDay) : `${format.format(start)} – ${format.format(lastDay)}`;
+    }
+    if (this._unit === "month") {
+      return new Intl.DateTimeFormat(lang, { month: "long", year: "numeric", timeZone }).format(start);
+    }
+    return new Intl.DateTimeFormat(lang, { year: "numeric", timeZone }).format(start);
+  }
+
+  _render() {
+    if (!this._hass || !this._start) return;
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+      this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+      this.shadowRoot.addEventListener("change", (event) => this._onPick(event));
+      this.shadowRoot.innerHTML = `<style>${FLOW_STYLE}</style>
+        <ha-card>
+          <div class="columns">
+            <section class="column toolbar"></section>
+            <section class="column flow"></section>
+          </div>
+        </ha-card>`;
+    }
+    // The Sankey card is a script of its own and may load after this one; values set
+    // on an element before its class is defined would hide the class's setters.
+    if (!this._sankey) {
+      if (customElements.get(SANKEY_TAG)) {
+        this._sankey = document.createElement(SANKEY_TAG);
+        this._sankey.setConfig({ embedded: true, height: this._config?.height || SANKEY_HEIGHT });
+        this.shadowRoot.querySelector(".flow").appendChild(this._sankey);
+      } else if (!this._waiting) {
+        this._waiting = customElements.whenDefined(SANKEY_TAG).then(() => this._render());
+      }
+    }
+    const t = this._t;
+    this.shadowRoot.querySelector("ha-card").className = this._dark ? "dark" : "light";
+    const range = this._range();
+    const now = new Date();
+    this._following = this._includesNow();
+    const today = wallClock(now, this._timeZone);
+    const max = `${today.year}-${String(today.month + 1).padStart(2, "0")}-${String(today.day).padStart(2, "0")}`;
+    const units = UNITS.map((unit) => `<button type="button" data-unit="${unit}" aria-pressed="${unit === this._unit}">${flowEscape(t.units[unit])}</button>`).join("");
+    this.shadowRoot.querySelector(".toolbar").innerHTML = `
+      <div class="bar">
+        <div class="heading">
+          <ha-icon icon="mdi:chart-sankey"></ha-icon>
+          <div>
+            <div class="name">${flowEscape(this._config?.title || t.title)}</div>
+            <div class="range" aria-live="polite">${flowEscape(this._label())}</div>
+          </div>
+        </div>
+        <div class="controls">
+          <div class="units" role="group" aria-label="${flowEscape(t.period)}">${units}</div>
+          <div class="nav">
+            <button type="button" data-step="-1" aria-label="${flowEscape(t.previous)}" title="${flowEscape(t.previous)}">${icon("previous")}</button>
+            <button type="button" class="today" data-today="1" aria-pressed="${this._following}">${flowEscape(t.today)}</button>
+            <label class="pick" title="${flowEscape(t.pick)}"><input type="date" max="${max}" aria-label="${flowEscape(t.pick)}">${icon("calendar")}</label>
+            <button type="button" data-step="1" aria-label="${flowEscape(t.next)}" title="${flowEscape(t.next)}"${range.end.getTime() > now.getTime() ? " disabled" : ""}>${icon("next")}</button>
+          </div>
+        </div>
+      </div>`;
+    if (this._sankey) {
+      this._sankey.hass = this._hass;
+      this._sankey.period = { start: range.start, end: new Date(range.end.getTime() - 1) };
+    }
+  }
+
+  _onClick(event) {
+    const path = event.composedPath();
+    const button = path.find((element) => element.dataset && (element.dataset.unit || element.dataset.step || element.dataset.today));
+    if (!button || button.disabled) return;
+    if (button.dataset.unit) {
+      // The new unit's period that contains the first day of the current one
+      this._select(button.dataset.unit, this._start);
+    } else if (button.dataset.today) {
+      this._select(this._unit, this._today());
+    } else {
+      this._select(this._unit, shiftPeriod(this._unit, this._start, Number(button.dataset.step)));
+    }
+  }
+
+  _onPick(event) {
+    const input = event.composedPath().find((element) => element instanceof HTMLInputElement && element.type === "date");
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input?.value || "");
+    if (!match) return;
+    this._select(this._unit, civil(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  }
+}
+
+if (typeof customElements !== "undefined" && !customElements.get("solar-cube-flow-card")) {
+  customElements.define("solar-cube-flow-card", SolarCubeFlowCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "solar-cube-flow-card",
+    name: "Solar Cube Flow",
+    description: "The energy flow of a chosen day, week, month or year, with its own period selector.",
+  });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { civil, periodStart, shiftPeriod, wallClock, zonedMidnight, periodRange };
+}
