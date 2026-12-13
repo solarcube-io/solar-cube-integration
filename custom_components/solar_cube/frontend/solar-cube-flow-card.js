@@ -28,6 +28,7 @@ const FLOW_TEXTS = {
     pick: "Choose a date",
     period: "Period",
     now: "Now",
+    yesterday: "yesterday",
     moment: "Moment of the last 24 hours",
     ago: (hours, minutes) => `−${hours ? `${hours} h` : ""}${hours && minutes ? " " : ""}${minutes ? `${minutes} min` : ""}`,
   },
@@ -42,6 +43,7 @@ const FLOW_TEXTS = {
     pick: "Wybierz datę",
     period: "Okres",
     now: "Teraz",
+    yesterday: "wczoraj",
     moment: "Chwila z ostatnich 24 godzin",
     ago: (hours, minutes) => `−${hours ? `${hours} h` : ""}${hours && minutes ? " " : ""}${minutes ? `${minutes} min` : ""}`,
   },
@@ -52,8 +54,9 @@ const MODES = ["power", "energy"];
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 // The unit chosen last is kept in the browser
 const UNIT_STORAGE_KEY = "solar-cube-flow-unit";
-// How often a period that includes now is checked for its end
-const ROLLOVER_CHECK_MS = 60 * 1000;
+// How often a period that includes now is checked for its end, and the clock
+// beside the power slider set again
+const ROLLOVER_CHECK_MS = 15 * 1000;
 const SANKEY_HEIGHT = 440;
 // The power slider: hours ago at its evenly spaced ticks, finer towards now
 const SLIDER_TICKS = [24, 12, 6, 3, 1, 0];
@@ -187,7 +190,10 @@ const FLOW_STYLE = `
     background: var(--secondary-background-color); background: var(--sc-tile); border: 1px solid var(--sc-border);
   }
   .dark .column { background-image: radial-gradient(120% 55% at 50% 0%, rgba(95, 211, 236, 0.07), transparent 70%); }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; min-height: 44px; }
+  /* Title and toggle | the power slider, in the middle | the moment or the period controls */
+  .bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px 24px; min-height: 44px; }
+  .middle { display: flex; justify-content: center; min-width: 0; }
+  .end { display: flex; justify-content: flex-end; }
   .heading { display: flex; align-items: center; gap: 16px; min-width: 0; }
   .name { font-weight: 600; letter-spacing: 0.02em; font-size: 20px; }
   /* Power / Energy: the Solar Cube design's pill toggle */
@@ -200,16 +206,18 @@ const FLOW_STYLE = `
   .range::first-letter { text-transform: uppercase; }
   [hidden] { display: none !important; }
   /* Power: the moment slider */
-  .controls.moment-controls { flex: 1 1 480px; justify-content: flex-end; }
-  .timeline { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 640px; }
-  .when { min-width: 8.5em; text-align: right; font-size: 14px; font-weight: 600; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
-  .when.live { color: var(--sc-line); }
-  .track { flex: 1; min-width: 260px; }
+  .track { width: 100%; max-width: 560px; min-width: 240px; }
+  /* The moment, as the title */
+  .when { font-weight: 600; letter-spacing: 0.02em; font-size: 20px; color: var(--primary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .track input { width: 100%; margin: 0; accent-color: var(--sc-line); cursor: pointer; }
   .ticks { display: flex; justify-content: space-between; padding: 0 8px; margin-top: 2px; }
   .ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; font-size: 11px; color: var(--secondary-text-color); }
-  .ticks span.now { color: var(--sc-line); font-weight: 600; }
-  @media (max-width: 600px) { .controls.moment-controls { flex-basis: auto; } .timeline { flex-direction: column; align-items: stretch; gap: 4px; } .when { text-align: left; min-width: 0; } .track { min-width: 0; } }
+  @media (max-width: 900px) {
+    .bar { grid-template-columns: auto auto; justify-content: space-between; }
+    .middle { grid-column: 1 / -1; grid-row: 2; }
+    .track { max-width: none; min-width: 0; }
+  }
+  @media (max-width: 600px) { .bar { grid-template-columns: 1fr; } .end { justify-content: flex-start; } }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .units { display: inline-flex; border: 1px solid var(--sc-soft); border-radius: 18px; overflow: hidden; }
   .units button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer; }
@@ -336,6 +344,8 @@ class SolarCubeFlowCard extends FlowCardBase {
 
   /* A period that includes now moves on with it, e.g. at midnight to the new day. */
   _checkRollover() {
+    // The clock beside the slider at now
+    if (this._mode === "power" && !sliderMinutes(this._slider ?? 0)) this._showMoment();
     if (!this._start || !this._following || this._mode !== "energy") return;
     const current = periodStart(this._unit, this._today(), this._firstWeekday);
     if (current.year !== this._start.year || current.month !== this._start.month || current.day !== this._start.day) {
@@ -419,17 +429,14 @@ class SolarCubeFlowCard extends FlowCardBase {
           <div class="name">${flowEscape(this._config?.title || t.title)}</div>
           <div class="mode" role="group" aria-label="${flowEscape(t.mode)}">${modes}</div>
         </div>
-        <div class="controls moment-controls"${energy ? " hidden" : ""}>
-          <div class="timeline">
-            <div class="when" aria-live="polite"></div>
-            <div class="track">
-              <input type="range" class="moment" min="0" max="${SLIDER_STEPS * (SLIDER_TICKS.length - 1)}" step="1" value="${this._slider}" aria-label="${flowEscape(t.moment)}">
-              <div class="ticks">${SLIDER_TICKS.map((hours) => (hours
-                ? `<span>−${hours} h</span>`
-                : `<span class="now">${flowEscape(t.now.toUpperCase())}</span>`)).join("")}</div>
-            </div>
+        <div class="middle">
+          <div class="track"${energy ? " hidden" : ""}>
+            <input type="range" class="moment" min="0" max="${SLIDER_STEPS * (SLIDER_TICKS.length - 1)}" step="1" value="${this._slider}" aria-label="${flowEscape(t.moment)}">
+            <div class="ticks">${SLIDER_TICKS.map((hours) => `<span>−${hours} h</span>`).join("")}</div>
           </div>
         </div>
+        <div class="end">
+        <div class="when" aria-live="polite"${energy ? " hidden" : ""}></div>
         <div class="controls"${energy ? "" : " hidden"}>
           <div class="units" role="group" aria-label="${flowEscape(t.period)}">${units}</div>
           <div class="nav">
@@ -439,6 +446,7 @@ class SolarCubeFlowCard extends FlowCardBase {
             <button type="button" class="today" data-today="1" aria-pressed="${this._following}">${flowEscape(t.today)}</button>
             <label class="pick" title="${flowEscape(t.pick)}"><input type="date" max="${max}" aria-label="${flowEscape(t.pick)}">${icon("calendar")}</label>
           </div>
+        </div>
         </div>
       </div>`;
     this._showMoment();
@@ -493,15 +501,15 @@ class SolarCubeFlowCard extends FlowCardBase {
     if (!when) return;
     const t = this._t;
     const minutes = sliderMinutes(this._slider);
-    let text = t.now;
-    if (minutes) {
-      const at = this._moment();
-      const time = new Intl.DateTimeFormat(this._lang, { hour: "2-digit", minute: "2-digit", timeZone: this._timeZone }).format(at);
-      text = `${time} · ${t.ago(Math.floor(minutes / 60), minutes % 60)}`;
-    }
-    when.textContent = text;
-    when.classList.toggle("live", !minutes);
-    if (input) input.setAttribute("aria-valuetext", text);
+    // The exact time shown: now, or the slider's moment (the day before: "yesterday")
+    const at = minutes ? this._moment() : new Date();
+    const time = new Intl.DateTimeFormat(this._lang, { hour: "2-digit", minute: "2-digit", timeZone: this._timeZone }).format(at);
+    const today = wallClock(new Date(), this._timeZone);
+    const day = wallClock(at, this._timeZone);
+    const sameDay = today.year === day.year && today.month === day.month && today.day === day.day;
+    when.textContent = sameDay ? time : `${t.yesterday} ${time}`;
+    const spoken = minutes ? `${when.textContent}, ${t.ago(Math.floor(minutes / 60), minutes % 60)}` : `${t.now}, ${time}`;
+    if (input) input.setAttribute("aria-valuetext", spoken);
   }
 
   /* Moving the slider: the words at once, the moment once it rests; let go near

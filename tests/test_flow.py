@@ -278,6 +278,34 @@ class TestWebsocket:
         await client.send_json({"id": 2, "type": "solar_cube/flow_power"})
         assert (await client.receive_json())["error"]["code"] == "influxdb"
 
+    async def test_names(self, hass, hass_ws_client, api, hass_storage) -> None:
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "solar_cube/flow_names/set", "key": "ess0", "name": "  Garaż  "})
+        response = await client.receive_json()
+        assert response["success"], response
+        assert response["result"]["names"] == {"ess0": "Garaż"}
+        # Sent with every answer, and kept in Home Assistant's storage
+        await client.send_json({"id": 2, "type": "solar_cube/flow_power"})
+        assert (await client.receive_json())["result"]["names"] == {"ess0": "Garaż"}
+        assert hass_storage["solar_cube.flow_names.default"]["data"] == {"names": {"ess0": "Garaż"}}
+        await client.send_json({"id": 3, "type": "solar_cube/flow_names/set", "key": "rest:right:home", "name": "Dom reszta"})
+        assert (await client.receive_json())["success"]
+        # At most 10 characters; a key of the panel's own form only
+        await client.send_json({"id": 4, "type": "solar_cube/flow_names/set", "key": "ess1", "name": "Za długa nazwa"})
+        assert (await client.receive_json())["error"]["code"] == "invalid_format"
+        await client.send_json({"id": 5, "type": "solar_cube/flow_names/set", "key": "<b>", "name": "x"})
+        assert (await client.receive_json())["error"]["code"] == "invalid_format"
+        # Empty: back to the panel's own name
+        await client.send_json({"id": 6, "type": "solar_cube/flow_names/set", "key": "ess0", "name": ""})
+        assert (await client.receive_json())["result"]["names"] == {"rest:right:home": "Dom reszta"}
+
+    async def test_names_only_for_admins(
+        self, hass, hass_ws_client, api, hass_read_only_access_token
+    ) -> None:
+        client = await hass_ws_client(hass, hass_read_only_access_token)
+        await client.send_json({"id": 1, "type": "solar_cube/flow_names/set", "key": "ess0", "name": "x"})
+        assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
     async def test_not_loaded(self, hass, hass_ws_client) -> None:
         async_register_flow_commands(hass)
         client = await hass_ws_client(hass)

@@ -4,12 +4,17 @@
 panel asks every 10 s while its Power view is open, so the sensors' 30-s
 polling and the recorder are left alone. ``solar_cube/flow_energy``: the energy
 of a period per device, from the components' counters.
+``solar_cube/flow_names/set``: a name of the user's own for a device of the
+panel (admins only), kept in Home Assistant's storage and sent with every
+answer of the other two.
 
-Both only read InfluxDB, through the entry's SolarCubeApi.
+The flow commands only read InfluxDB, through the entry's SolarCubeApi; the names
+are Home Assistant's own data.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -21,12 +26,22 @@ from .flow import classify_meters, flow_energy, flow_power
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 DATA_FLOW_WS_REGISTERED = f"{DOMAIN}_flow_ws_registered"
 # The meters' roles are fitted again after this long, or sooner after a failure
 ROLES_MAX_AGE_S = 6 * 3600
 ROLES_RETRY_S = 600
+# The names users give the panel's devices
+FLOW_NAMES_STORAGE_VERSION = 1
+FLOW_NAME_MAX_LENGTH = 10
+# A device's id (ess0, meter1, ...) or rest:<side>:<node>
+FLOW_NAME_KEY = r"^[A-Za-z0-9_:.-]{1,64}$"
+
+
+def flow_names_storage_key(entry_id: str) -> str:
+    return f"{DOMAIN}.flow_names.{entry_id}"
 
 
 @callback
@@ -38,6 +53,7 @@ def async_register_flow_commands(hass: HomeAssistant) -> None:
     hass.data[DATA_FLOW_WS_REGISTERED] = True
     websocket_api.async_register_command(hass, ws_flow_power)
     websocket_api.async_register_command(hass, ws_flow_energy)
+    websocket_api.async_register_command(hass, ws_flow_names_set)
 
 
 def _entry_state(hass: HomeAssistant, entry_id: str | None) -> dict[str, Any] | None:
@@ -48,8 +64,15 @@ def _entry_state(hass: HomeAssistant, entry_id: str | None) -> dict[str, Any] | 
 
 
 async def _roles(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
-    """The meters' roles, fitted from the last week's data and kept a while."""
+    """The meters' roles, fitted from the last week's data and kept a while; one
+    fit at a time (the panel and the warm-up at start may ask together)."""
 
+    lock = state.setdefault("flow_roles_lock", asyncio.Lock())
+    async with lock:
+        return await _fit_roles(hass, state)
+
+
+async def _fit_roles(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
     cached = state.get("flow_roles")
     now = time.monotonic()
     if cached and now < cached[0]:
@@ -62,6 +85,36 @@ async def _roles(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
         roles = cached[1] if cached else {}
         state["flow_roles"] = (now + ROLES_RETRY_S, roles)
     return roles
+
+
+def _store(hass: HomeAssistant, state: dict[str, Any]) -> Store:
+    if "flow_names_store" not in state:
+        state["flow_names_store"] = Store(
+            hass, FLOW_NAMES_STORAGE_VERSION, flow_names_storage_key(state.get("entry_id", "default"))
+        )
+    return state["flow_names_store"]
+
+
+async def _names(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
+    """The devices' names the users gave, loaded once."""
+
+    if "flow_names" not in state:
+        stored = await _store(hass, state).async_load()
+        names = stored.get("names") if isinstance(stored, dict) else None
+        state["flow_names"] = {
+            str(key): str(value) for key, value in (names or {}).items() if isinstance(value, str)
+        }
+    return state["flow_names"]
+
+
+async def async_prewarm_flow(hass: HomeAssistant, entry_id: str) -> None:
+    """Fit the meters' roles and load the names at start, so the panel's first
+    answer does not wait for them."""
+
+    state = _entry_state(hass, entry_id)
+    if state is not None:
+        await _roles(hass, state)
+        await _names(hass, state)
 
 
 @websocket_api.websocket_command(
@@ -97,7 +150,9 @@ async def ws_flow_power(
     except (SolarCubeApiAuthError, SolarCubeApiRequestError) as err:
         connection.send_error(msg["id"], "influxdb", str(err))
         return
-    connection.send_result(msg["id"], flow_power(values, roles))
+    result = flow_power(values, roles)
+    result["names"] = await _names(hass, state)
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
@@ -125,7 +180,9 @@ async def ws_flow_energy(
         return
     stop = min(end, dt_util.utcnow())
     if stop <= start:
-        connection.send_result(msg["id"], flow_energy({}, {}, {}))
+        result = flow_energy({}, {}, {})
+        result["names"] = await _names(hass, state)
+        connection.send_result(msg["id"], result)
         return
     roles = await _roles(hass, state)
     try:
@@ -135,4 +192,42 @@ async def ws_flow_energy(
     except (SolarCubeApiAuthError, SolarCubeApiRequestError) as err:
         connection.send_error(msg["id"], "influxdb", str(err))
         return
-    connection.send_result(msg["id"], flow_energy(first, last, roles))
+    result = flow_energy(first, last, roles)
+    result["names"] = await _names(hass, state)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "solar_cube/flow_names/set",
+        vol.Required("key"): vol.All(str, vol.Match(FLOW_NAME_KEY)),
+        # Empty: back to the panel's own name
+        vol.Required("name"): str,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_flow_names_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Give a device of the panel a name of the user's own (at most 10 characters)."""
+
+    name = " ".join(msg["name"].split())
+    if len(name) > FLOW_NAME_MAX_LENGTH:
+        connection.send_error(
+            msg["id"], "invalid_format", f"At most {FLOW_NAME_MAX_LENGTH} characters"
+        )
+        return
+    state = _entry_state(hass, msg.get("entry_id"))
+    if state is None:
+        connection.send_error(msg["id"], "not_loaded", "Solar Cube is not loaded")
+        return
+    names = dict(await _names(hass, state))
+    if name:
+        names[msg["key"]] = name
+    else:
+        names.pop(msg["key"], None)
+    await _store(hass, state).async_save({"names": names})
+    state["flow_names"] = names
+    connection.send_result(msg["id"], {"names": names})

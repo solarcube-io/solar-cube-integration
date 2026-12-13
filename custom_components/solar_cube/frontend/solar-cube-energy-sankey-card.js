@@ -58,6 +58,10 @@ const TEXTS = {
     ofSource: "of the source",
     history: "Show the history",
     devices: "Devices",
+    rename: "Your own name (up to 10 characters)",
+    renameSave: "Save",
+    renameCancel: "Cancel",
+    renameAdmin: "Only an administrator can rename devices.",
     group: "Flow",
     device: "Device",
     ofGroup: "of",
@@ -91,6 +95,10 @@ const TEXTS = {
     ofSource: "źródła",
     history: "Pokaż historię",
     devices: "Urządzenia",
+    rename: "Własna nazwa (do 10 znaków)",
+    renameSave: "Zapisz",
+    renameCancel: "Anuluj",
+    renameAdmin: "Tylko administrator może zmieniać nazwy urządzeń.",
     group: "Przepływ",
     device: "Urządzenie",
     ofGroup: "z",
@@ -165,6 +173,37 @@ const DEVICE_GROUPS = {
 const POWER_POLL_MS = 10 * 1000;
 // Narrower than this, the devices are only in the table
 const DEVICES_MIN_WIDTH = 640;
+// The last power answer and the devices' names, kept for the next time the
+// panel opens (in this page and in the browser), so it shows every device at once
+const POWER_CACHE_KEY = "solar-cube-flow-power";
+const POWER_CACHE_MAX_AGE_MS = 15 * 60 * 1000;
+// Without an answer from the integration by then, the sensors' states
+const POWER_FIRST_ANSWER_MS = 4000;
+const SHARED = { power: null, names: null };
+
+function readPowerCache() {
+  if (SHARED.power) return SHARED.power;
+  try {
+    const stored = JSON.parse(window.localStorage?.getItem(POWER_CACHE_KEY) || "null");
+    if (stored && typeof stored.time === "number" && stored.result) {
+      SHARED.power = stored;
+      SHARED.names = SHARED.names || stored.result.names || null;
+    }
+  } catch (err) {
+    // Storage blocked or spoiled: no cache
+  }
+  return SHARED.power;
+}
+
+function writePowerCache(result) {
+  SHARED.power = { time: Date.now(), result };
+  if (result?.names) SHARED.names = result.names;
+  try {
+    window.localStorage?.setItem(POWER_CACHE_KEY, JSON.stringify(SHARED.power));
+  } catch (err) {
+    // Storage blocked or full: the page's cache only
+  }
+}
 
 const SOURCES = ["pv", "battery", "grid"];
 const SINKS = ["battery", "ev", "home", "grid"];
@@ -469,6 +508,20 @@ const STYLE = `
   .device-name { font-size: 13px; font-weight: 600; fill: var(--primary-text-color); }
   .device-value { font-size: 15px; font-weight: 600; fill: var(--primary-text-color); }
   table.devices { margin-top: 16px; }
+  .tag { cursor: pointer; }
+  .tag-hit { fill: transparent; }
+  .tag:hover .tag-hit, .tag:focus-visible .tag-hit { fill: var(--sc-face-3, rgba(127, 127, 127, 0.15)); }
+  .tag:focus { outline: none; }
+  .tag-sign { font-size: 17px; font-weight: 700; fill: var(--secondary-text-color); }
+  .tag:hover .tag-sign, .tag:focus-visible .tag-sign { fill: var(--sc-line, var(--primary-text-color)); }
+  .tag-editor { position: absolute; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; max-width: 260px;
+    background: var(--card-background-color, #fff); border: 1px solid var(--sc-line, var(--divider-color)); border-radius: 10px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); }
+  .tag-editor input { font: inherit; font-size: 14px; width: 11ch; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--divider-color, #ccc);
+    background: var(--card-background-color, #fff); color: var(--primary-text-color); }
+  .tag-editor button { font: inherit; font-size: 14px; width: 28px; height: 28px; border-radius: 14px; border: 1px solid var(--divider-color, #ccc);
+    background: none; color: var(--primary-text-color); cursor: pointer; }
+  .tag-editor button.ok { color: var(--sc-line, var(--primary-color)); border-color: var(--sc-line, var(--primary-color)); }
+  .tag-error { flex-basis: 100%; font-size: 12px; color: var(--error-color, #c62828); }
   .tip { position: absolute; pointer-events: none; z-index: 2; background: var(--card-background-color, #fff); color: var(--primary-text-color); border: 1px solid var(--divider-color, #e0e0e0); border-radius: 8px; padding: 6px 10px; font-size: 13px; line-height: 1.35; box-shadow: 0 2px 8px rgba(0,0,0,0.15); white-space: nowrap; }
   .tip b { font-weight: 600; }
   .tip .muted { color: var(--secondary-text-color); }
@@ -517,8 +570,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this._hass = hass;
     if (first) this._connect();
     if (this._powerMode) {
-      if (this._live) {
-        // The values come from the flow command; redraw for the theme or language
+      if (this._live || !(this._liveUnsupported || this._liveFailed)) {
+        // The values come from the flow command (or will, without a flash of the
+        // sensors' states first); redraw for the theme or language
         const signature = `${this._dark}|${hass.locale?.language || hass.language}`;
         if (signature !== this._themeSignature) {
           this._themeSignature = signature;
@@ -556,6 +610,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
 
   disconnectedCallback() {
     this._stopWatching();
+    window.clearTimeout(this._firstAnswerTimer);
     window.clearInterval(this._pollTimer);
     this._pollTimer = undefined;
     if (this._onVisible) document.removeEventListener("visibilitychange", this._onVisible);
@@ -642,6 +697,18 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this._connectedAt = Date.now();
     if (this._powerMode) {
       if (!this._liveUnsupported) {
+        const cached = this._at ? null : readPowerCache();
+        if (cached && Date.now() - cached.time < POWER_CACHE_MAX_AGE_MS && !this._state) {
+          this._live = true;
+          this._applyPower(cached.result);
+        }
+        window.clearTimeout(this._firstAnswerTimer);
+        this._firstAnswerTimer = window.setTimeout(() => {
+          if (!this._live) {
+            this._liveFailed = true;
+            this._updatePower();
+          }
+        }, POWER_FIRST_ANSWER_MS);
         this._pollTimer = window.setInterval(() => {
           if (!this._at) this._poll();
         }, POWER_POLL_MS);
@@ -748,9 +815,13 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const result = await this._hass.callWS(message);
       if (request !== this._pollRequest) return;
       this._live = true;
+      this._liveFailed = false;
+      if (!message.time) writePowerCache(result);
+      else if (result?.names) SHARED.names = result.names;
       this._applyPower(result);
     } catch (err) {
       if (request !== this._pollRequest) return;
+      this._liveFailed = true;
       if (err?.code === "unknown_command") {
         this._liveUnsupported = true;
         window.clearInterval(this._pollTimer);
@@ -854,6 +925,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
         pv: ids.pv, batteryOut: ids.batteryOut, batteryIn: ids.batteryIn,
         gridIn: ids.gridIn, gridOut: ids.gridOut, ev: ids.ev,
       });
+      if (deviceEnergy?.names) SHARED.names = deviceEnergy.names;
       this._state = {
         status: "ready", flows: sumBuckets(buckets, evInHome), withEv: Boolean(ids.ev), ids,
         devices: deviceEnergy?.devices, components: deviceEnergy?.components, chargers: this._powerEntities().chargers,
@@ -866,6 +938,11 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   _scheduleRender() {
+    if (this._editing) {
+      // A name being typed would be lost; drawn once the editor closes
+      this._renderPending = true;
+      return;
+    }
     if (this._renderQueued) return;
     this._renderQueued = true;
     requestAnimationFrame(() => {
@@ -913,9 +990,21 @@ class SolarCubeEnergySankeyCard extends CardBase {
 
   _render() {
     if (!this._hass || !this._config) return;
+    if (this._editing) {
+      // A name being typed would be lost; drawn once the editor closes
+      this._renderPending = true;
+      return;
+    }
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+      this.shadowRoot.addEventListener("keydown", (event) => {
+        const tag = event.composedPath().find((element) => element.dataset?.tagKey);
+        if (tag && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          this._editTag(tag);
+        }
+      });
       this.shadowRoot.addEventListener("pointermove", (event) => this._onPointer(event));
       this.shadowRoot.addEventListener("pointerleave", () => {
         this._pointer = undefined;
@@ -1010,11 +1099,18 @@ class SolarCubeEnergySankeyCard extends CardBase {
       <defs>${gradients}</defs><g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
   }
 
+  /* The key a device's own name is kept under: its id, or rest:<side>:<node>. */
+  static _nameKey(device) {
+    return device.id === "rest" ? `rest:${device.side}:${device.group}` : device.id;
+  }
+
   /* The chart with the devices: device columns outside, the groups inside. */
   _chartDevices(state, width) {
     const t = this._t;
     const all = [...(state.components || []), ...Object.values(state.devices).flat()];
-    const name = deviceNames([...all, { id: "rest", kind: "rest" }], t.kinds);
+    const panelName = deviceNames([...all, { id: "rest", kind: "rest" }], t.kinds);
+    const own = SHARED.names || {};
+    const name = (device) => own[SolarCubeEnergySankeyCard._nameKey(device)] || panelName(device);
     const deviceSets = { left: {}, right: {} };
     for (const side of ["left", "right"]) {
       for (const [node, group] of Object.entries(DEVICE_GROUPS[side])) deviceSets[side][node] = state.devices[group];
@@ -1022,7 +1118,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const bar = 12;
     const pill = 26;
     const labelLine = 44;
-    const labelWidth = Math.min(170, Math.max(112, width * 0.16));
+    const labelWidth = Math.min(186, Math.max(128, width * 0.16 + 16));
     const c0 = labelWidth + 8;
     const c3 = width - labelWidth - 8 - bar;
     const c1 = Math.round(c0 + (c3 - c0) * 0.3);
@@ -1051,8 +1147,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const deviceNodes = [...devices.left, ...devices.right];
     this._nodes = groupNodes;
     const groupName = (side, id) => this._name(id);
-    const deviceTip = (device) => `<b>${escapeHtml(name(device))}</b>${device.id !== "rest" ? ` <span class="muted">${escapeHtml(device.id)}</span>` : ""}<br>
+    const deviceTip = (device) => {
+      const custom = own[SolarCubeEnergySankeyCard._nameKey(device)];
+      const detail = [custom ? panelName(device) : "", device.id !== "rest" ? device.id : ""].filter(Boolean).join(" · ");
+      return `<b>${escapeHtml(name(device))}</b>${detail ? ` <span class="muted">${escapeHtml(detail)}</span>` : ""}<br>
       ${escapeHtml(this._quantity(device.value))} <span class="muted">· ${escapeHtml(this._percent(device.share))} ${escapeHtml(t.ofGroup)} ${escapeHtml(groupName(device.side, device.group))}</span>`;
+    };
     this._tips = {
       link: [
         ...groups.links.map((link) => this._linkTip(link, groupNodes)),
@@ -1100,11 +1200,19 @@ class SolarCubeEnergySankeyCard extends CardBase {
       return list.map((device) => {
         const top = device.center - labelLine / 2;
         const color = nodeColor(side, device.group);
-        const x = side === "left" ? 9 : width - 9;
+        // "+" before the colour mark of a source and after that of a sink: the
+        // user's own name for the device
+        const x = side === "left" ? 25 : width - 25;
         const anchor = side === "left" ? "start" : "end";
-        const accentX = side === "left" ? 0 : width - 4;
+        const accentX = side === "left" ? 16 : width - 20;
+        const signX = side === "left" ? 0 : width - 16;
         const entity = device.kind === "evcs" ? state.chargers?.[device.id] : undefined;
-        return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}>
+        const key = SolarCubeEnergySankeyCard._nameKey(device);
+        const tag = `<g class="tag" data-tag-key="${escapeHtml(key)}" data-tag-side="${side}" data-tag-default="${escapeHtml(panelName(device))}" role="button" tabindex="0" aria-label="${escapeHtml(t.rename)}: ${escapeHtml(name(device))}">
+          <title>${escapeHtml(t.rename)}</title>
+          <rect x="${signX}" y="${top + 4}" width="16" height="${labelLine - 10}" rx="4" class="tag-hit"/>
+          <text class="tag-sign" x="${signX + 8}" y="${top + 27}" text-anchor="middle">+</text></g>`;
+        return `${tag}<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}>
           <rect x="${accentX}" y="${top + 4}" width="4" height="${labelLine - 10}" rx="2" fill="${color}"/>
           <text class="device-name" x="${x}" y="${top + 17}" text-anchor="${anchor}">${escapeHtml(name(device))}</text>
           <text x="${x}" y="${top + 36}" text-anchor="${anchor}"><tspan class="device-value">${escapeHtml(this._quantity(device.value))}</tspan><tspan class="label-share" dx="6">${escapeHtml(this._percent(device.share))}</tspan></text>
@@ -1167,9 +1275,11 @@ class SolarCubeEnergySankeyCard extends CardBase {
     }).join("");
     let devices = "";
     if (state.devices) {
-      const name = deviceNames([...(state.components || []), ...Object.values(state.devices).flat(), { id: "rest", kind: "rest" }], t.kinds);
+      const panelName = deviceNames([...(state.components || []), ...Object.values(state.devices).flat(), { id: "rest", kind: "rest" }], t.kinds);
+      const name = (device) => (SHARED.names || {})[SolarCubeEnergySankeyCard._nameKey(device)] || panelName(device);
       const deviceRows = ["left", "right"].flatMap((side) => (side === "left" ? layout.left : layout.right).flatMap((node) => {
-        const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]], 0.02, this._powerMode);
+        const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]], 0.02, this._powerMode)
+          .map((device) => ({ ...device, side, group: node.id }));
         return list.map((device) => `<tr><td>${swatch(side, node.id)}${escapeHtml(this._name(node.id))}</td>
           <td>${escapeHtml(name(device))}</td>
           <td class="num">${escapeHtml(this._quantity(device.value))}</td>
@@ -1188,6 +1298,11 @@ class SolarCubeEnergySankeyCard extends CardBase {
 
   _onClick(event) {
     const path = event.composedPath();
+    const tag = path.find((element) => element.dataset?.tagKey);
+    if (tag) {
+      this._editTag(tag);
+      return;
+    }
     if (path.find((element) => element.dataset?.toggle)) {
       this._view = this._view === "table" ? "chart" : "table";
       this._render();
@@ -1201,6 +1316,60 @@ class SolarCubeEnergySankeyCard extends CardBase {
         composed: true,
       }));
     }
+  }
+
+  /* The user's own name for a device: a small form beside its "+". */
+  _editTag(tag) {
+    const frame = this.shadowRoot.querySelector(".frame");
+    if (!frame || this._editing) return;
+    const t = this._t;
+    const key = tag.dataset.tagKey;
+    const side = tag.dataset.tagSide;
+    const current = (SHARED.names || {})[key] || "";
+    this._hideTip();
+    this._editing = true;
+    const box = frame.getBoundingClientRect();
+    const at = tag.getBoundingClientRect();
+    const editor = document.createElement("form");
+    editor.className = "tag-editor";
+    editor.style.top = `${Math.max(0, at.top - box.top - 4)}px`;
+    if (side === "left") editor.style.left = `${at.right - box.left + 4}px`;
+    else editor.style.right = `${box.right - at.left + 4}px`;
+    editor.innerHTML = `<input type="text" maxlength="10" value="${escapeHtml(current)}" placeholder="${escapeHtml(tag.dataset.tagDefault)}" aria-label="${escapeHtml(t.rename)}">
+      <button type="submit" class="ok" title="${escapeHtml(t.renameSave)}" aria-label="${escapeHtml(t.renameSave)}">✓</button>
+      <button type="button" class="cancel" title="${escapeHtml(t.renameCancel)}" aria-label="${escapeHtml(t.renameCancel)}">✕</button>
+      <div class="tag-error" hidden></div>`;
+    const input = editor.querySelector("input");
+    const close = () => {
+      editor.remove();
+      this._editing = false;
+      if (this._renderPending) {
+        this._renderPending = false;
+        this._render();
+      }
+    };
+    editor.addEventListener("click", (event) => event.stopPropagation());
+    editor.querySelector(".cancel").addEventListener("click", close);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    editor.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const error = editor.querySelector(".tag-error");
+      try {
+        const result = await this._hass.callWS({ type: "solar_cube/flow_names/set", key, name: input.value.slice(0, 10) });
+        SHARED.names = result?.names || {};
+        if (SHARED.power?.result) writePowerCache({ ...SHARED.power.result, names: SHARED.names });
+        this._renderPending = true;
+        close();
+      } catch (err) {
+        error.textContent = err?.code === "unauthorized" ? t.renameAdmin : String(err?.message || err);
+        error.hidden = false;
+      }
+    });
+    frame.appendChild(editor);
+    input.focus();
+    input.select();
   }
 
   _onPointer(event) {
