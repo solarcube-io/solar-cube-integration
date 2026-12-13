@@ -1,8 +1,9 @@
 /*
  * Solar Cube Flow panel card.
  *
- * The site's flows as a Sankey (solar-cube-energy-sankey-card, embedded), in the
- * tiles and colours of the EV and HVAC panels. A Power / Energy toggle beside the
+ * The site's flows as a Sankey (solar-cube-energy-sankey-card, embedded, with the
+ * devices behind each source and sink), in the tiles and colours of the EV and
+ * HVAC panels. A Power / Energy toggle beside the
  * title: Power (the default) shows the power flowing now; Energy shows the energy
  * of a chosen period, with a period selector (day, week, month, year; previous,
  * next, today and a date picker).
@@ -351,7 +352,7 @@ class SolarCubeFlowCard extends FlowCardBase {
       for (const mode of this._mode === "energy" ? MODES : ["power"]) {
         if (this._sankeys[mode]) continue;
         const sankey = document.createElement(SANKEY_TAG);
-        sankey.setConfig({ embedded: true, mode, height: this._config?.height || SANKEY_HEIGHT });
+        sankey.setConfig({ embedded: true, mode, devices: true, height: this._config?.height || SANKEY_HEIGHT });
         this.shadowRoot.querySelector(`.flow .${mode}`).appendChild(sankey);
         this._sankeys[mode] = sankey;
       }
@@ -388,7 +389,11 @@ class SolarCubeFlowCard extends FlowCardBase {
     this.shadowRoot.querySelector(".flow .power").hidden = energy;
     this.shadowRoot.querySelector(".flow .energy").hidden = !energy;
     const sankeys = this._sankeys || {};
-    if (sankeys.power) sankeys.power.hass = this._hass;
+    if (sankeys.power) {
+      sankeys.power.hass = this._hass;
+      // Asked for every 10 s only while the Power view is shown
+      sankeys.power.active = !energy;
+    }
     if (sankeys.energy) {
       sankeys.energy.hass = this._hass;
       sankeys.energy.period = { start: range.start, end: new Date(range.end.getTime() - 1) };

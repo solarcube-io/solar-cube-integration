@@ -63,6 +63,7 @@ from .coordinator import (
     counter_guard_storage_key,
     ev_counter_guard_storage_key,
 )
+from .flow_ws import async_register_flow_commands
 from .sensor_definitions import SENSOR_DEFINITIONS
 from .site_setup import async_ensure_helper_integrations
 
@@ -333,6 +334,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # And the heat pumps and air conditioners.
     await hvac_coordinator.async_refresh()
     await _async_register_frontend(hass)
+    async_register_flow_commands(hass)
 
     domain_data = _domain_data(hass)
     domain_data[DATA_ENTRIES][entry.entry_id] = {
