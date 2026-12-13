@@ -11,7 +11,13 @@ import pytest
 
 from custom_components.solar_cube.api import SolarCubeApiRequestError
 from custom_components.solar_cube.const import CONF_DATA_BUCKET, DATA_ENTRIES, DOMAIN
-from custom_components.solar_cube.flow import classify_meters, flow_energy, flow_power
+from custom_components.solar_cube.flow import (
+    classify_meters,
+    component_names,
+    component_powers,
+    flow_energy,
+    flow_power,
+)
 from custom_components.solar_cube.flow_ws import async_register_flow_commands
 
 
@@ -161,6 +167,66 @@ class TestFlowPower:
         result = flow_power(values, {})
         assert result["totals"]["ess"] == 700
         assert result["devices"]["batteryOut"][0]["value"] == 700
+
+
+class TestComponents:
+    def test_own_powers(self) -> None:
+        result = flow_power(TestFlowPower.VALUES, TestFlowPower.ROLES)
+        powers = component_powers(result)
+        # A battery + discharging, a grid meter + buying
+        assert powers["ess0"] == -1000
+        assert powers["meter0"] == -800
+        assert powers["charger0"] == 2500
+        assert powers["evcs1"] == 0
+
+    def test_names_as_the_panel(self) -> None:
+        names = component_names(
+            [
+                {"id": "ess1", "kind": "ess"},
+                {"id": "ess0", "kind": "ess"},
+                {"id": "charger10", "kind": "charger"},
+                {"id": "charger2", "kind": "charger"},
+                {"id": "pvInverter0", "kind": "pvInverter"},
+                {"id": "meter0", "kind": "meter", "role": "grid"},
+                {"id": "meter3", "kind": "meter", "role": "consumption"},
+            ]
+        )
+        assert names == {
+            "ess0": "Battery 1",
+            "ess1": "Battery 2",
+            "charger2": "PV DC 1",
+            "charger10": "PV DC 2",
+            "pvInverter0": "PV inverter",
+            "meter0": "Grid meter",
+            "meter3": "Sub-meter",
+        }
+
+    async def test_sensors(self, hass) -> None:
+        from types import SimpleNamespace
+
+        from custom_components.solar_cube.flow_ws import SolarCubeFlowCoordinator
+        from custom_components.solar_cube.sensor import SolarCubeFlowDeviceSensor
+
+        api = MagicMock()
+        api.async_get_meter_series = AsyncMock(return_value=TestClassifyMeters().site())
+        api.async_get_flow_power = AsyncMock(return_value=TestFlowPower.VALUES)
+        coordinator = SolarCubeFlowCoordinator(hass, {"api": api, CONF_DATA_BUCKET: "db"})
+        await coordinator.async_refresh()
+        assert coordinator.data["powers"]["ess0"] == -1000
+        entry = SimpleNamespace(title="Solar Cube", entry_id="e1", unique_id="solar_cube", data={}, options={})
+        component = {"id": "meter0", "kind": "meter", "role": "grid"}
+        sensor = SolarCubeFlowDeviceSensor(coordinator, entry, "solar_cube", component, "Grid meter")
+        assert sensor.unique_id == "solar_cube_flow_meter0_power"
+        assert sensor.name == "Solar Cube Flow Grid meter Power"
+        assert sensor.native_value == -800
+        assert sensor.extra_state_attributes == {
+            "solar_cube_flow_device": "meter0",
+            "solar_cube_flow_kind": "meter",
+            "solar_cube_flow_role": "grid",
+        }
+        # A device the data no longer has is unavailable
+        gone = SolarCubeFlowDeviceSensor(coordinator, entry, "solar_cube", {"id": "ess9", "kind": "ess"}, "Battery 9")
+        assert gone.available is False
 
 
 class TestFlowEnergy:

@@ -305,3 +305,49 @@ def flow_energy(
         "components": _component_list([*start, *end], roles),
         "roles": dict(roles),
     }
+
+
+# Signs of the groups for a component's own power: a battery + discharging, a
+# grid meter + buying, the others as they produce or consume
+_GROUP_SIGNS = (
+    ("pv", 1), ("batteryOut", 1), ("batteryIn", -1), ("gridIn", 1), ("gridOut", -1),
+    ("ev", 1), ("home", 1),
+)
+# English names of the kinds (the panel names them in the user's language)
+_KIND_NAMES = {
+    "ess": "Battery", "charger": "PV DC", "pvInverter": "PV inverter", "evcs": "Charger",
+    "grid": "Grid meter", "production": "PV meter", "consumption": "Sub-meter",
+}
+
+
+def component_powers(result: Mapping[str, Any]) -> dict[str, float]:
+    """Each component's own power [W] from a flow_power answer."""
+
+    powers: dict[str, float] = {}
+    devices = result.get("devices") or {}
+    for group, sign in _GROUP_SIGNS:
+        for device in devices.get(group) or ():
+            powers[device["id"]] = powers.get(device["id"], 0.0) + sign * float(device["value"])
+    return powers
+
+
+def component_names(components: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Names of the components as the panel gives them: the kind (a meter by its
+    role), numbered within it when there is more than one."""
+
+    def key(component: Mapping[str, Any]) -> str:
+        if component["kind"] == "meter":
+            return component.get("role") or "consumption"
+        return component["kind"]
+
+    by_key: dict[str, list[str]] = {}
+    for component in components:
+        by_key.setdefault(key(component), []).append(component["id"])
+    names: dict[str, str] = {}
+    for kind, ids in by_key.items():
+        ordered = sorted(set(ids), key=lambda component_id: _order(component_id)[1])
+        base = _KIND_NAMES.get(kind, kind)
+        for index, component_id in enumerate(ordered):
+            names[component_id] = f"{base} {index + 1}" if len(ordered) > 1 else base
+    return names
+

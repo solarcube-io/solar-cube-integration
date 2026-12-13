@@ -500,7 +500,8 @@ const STYLE = `
   .message { color: var(--secondary-text-color); padding: 24px 0; text-align: center; }
   svg { display: block; width: 100%; overflow: visible; }
   .link { cursor: default; transition: fill-opacity 120ms; }
-  .node, .label { cursor: pointer; }
+  /* What has an entity opens its history */
+  [data-entity] { cursor: pointer; }
   .label-name { font-size: 13px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
   .label-value { font-size: 20px; font-weight: 600; fill: var(--primary-text-color); }
   .label-unit { font-size: 13px; font-weight: 400; fill: var(--primary-text-color); }
@@ -1113,6 +1114,18 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const panelName = deviceNames([...all, { id: "rest", kind: "rest" }], t.kinds);
     const own = SHARED.names || {};
     const name = (device) => own[SolarCubeEnergySankeyCard._nameKey(device)] || panelName(device);
+    // The entity whose history a device opens: its power sensor (the integration
+    // makes one per device), a charger's own, or for the rest its node's
+    const sensors = {};
+    for (const [entityId, stateObj] of Object.entries(this._hass.states)) {
+      const id = stateObj.attributes?.solar_cube_flow_device;
+      if (id && !(id in sensors)) sensors[id] = entityId;
+    }
+    const deviceEntity = (device) => {
+      if (device.id === "rest") return this._nodeEntity({ id: device.group, side: device.side });
+      if (device.kind === "evcs") return state.chargers?.[device.id] || sensors[device.id];
+      return sensors[device.id];
+    };
     const deviceSets = { left: {}, right: {} };
     for (const side of ["left", "right"]) {
       for (const [node, group] of Object.entries(DEVICE_GROUPS[side])) deviceSets[side][node] = state.devices[group];
@@ -1179,7 +1192,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       : "");
     const nodes = groupNodes.map((node, index) => rect(index, node.side === "left" ? c1 : c2, node, nodeColor(node.side, node.id), this._nodeEntity(node))).join("")
       + deviceNodes.map((device, index) => rect(groupNodes.length + index, device.side === "left" ? c0 : c3, device,
-        nodeColor(device.side, device.group), device.kind === "evcs" ? state.chargers?.[device.id] : undefined)).join("");
+        nodeColor(device.side, device.group), deviceEntity(device))).join("");
     // Group names and values: pills above the group bars
     const withDevices = new Set([...devices.left, ...devices.right].map((device) => `${device.side}:${device.group}`));
     const pills = groupNodes.map((node) => {
@@ -1208,13 +1221,13 @@ class SolarCubeEnergySankeyCard extends CardBase {
         const anchor = side === "left" ? "start" : "end";
         const accentX = side === "left" ? 16 : width - 20;
         const signX = side === "left" ? 0 : width - 16;
-        const entity = device.kind === "evcs" ? state.chargers?.[device.id] : undefined;
+        const entity = deviceEntity(device);
         const key = SolarCubeEnergySankeyCard._nameKey(device);
         const tag = `<g class="tag" data-tag-key="${escapeHtml(key)}" data-tag-side="${side}" data-tag-default="${escapeHtml(panelName(device))}" role="button" tabindex="0" aria-label="${escapeHtml(t.rename)}: ${escapeHtml(name(device))}">
           <title>${escapeHtml(t.rename)}</title>
           <rect x="${signX}" y="${top + 4}" width="16" height="${labelLine - 10}" rx="4" class="tag-hit"/>
           <text class="tag-sign" x="${signX + 8}" y="${top + 27}" text-anchor="middle">+</text></g>`;
-        return `${tag}<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}>
+        return `${tag}<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}><title>${escapeHtml(t.history)}</title>
           <rect x="${accentX}" y="${top + 4}" width="4" height="${labelLine - 10}" rx="2" fill="${color}"/>
           <text class="device-name" x="${x}" y="${top + 17}" text-anchor="${anchor}">${escapeHtml(this._fit(name(device), "600 13px", labelWidth - 30))}</text>
           <text x="${x}" y="${top + 36}" text-anchor="${anchor}"><tspan class="device-value">${escapeHtml(this._quantity(device.value))}</tspan><tspan class="label-share" dx="6">${escapeHtml(this._percent(device.share))}</tspan></text>

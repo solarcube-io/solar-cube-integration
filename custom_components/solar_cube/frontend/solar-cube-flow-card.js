@@ -18,7 +18,7 @@
 
 const FLOW_TEXTS = {
   en: {
-    title: "Flow",
+    title: "Streams",
     modes: { power: "Power", energy: "Energy" },
     mode: "Show",
     units: { day: "Day", week: "Week", month: "Month", year: "Year" },
@@ -33,7 +33,7 @@ const FLOW_TEXTS = {
     ago: (hours, minutes) => `−${hours ? `${hours} h` : ""}${hours && minutes ? " " : ""}${minutes ? `${minutes} min` : ""}`,
   },
   pl: {
-    title: "Przepływ",
+    title: "Strumienie",
     modes: { power: "Moc", energy: "Energia" },
     mode: "Pokaż",
     units: { day: "Dzień", week: "Tydzień", month: "Miesiąc", year: "Rok" },

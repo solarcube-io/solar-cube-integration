@@ -65,6 +65,7 @@ from .coordinator import (
     ev_counter_guard_storage_key,
 )
 from .flow_ws import (
+    SolarCubeFlowCoordinator,
     async_prewarm_flow,
     async_register_flow_commands,
     flow_names_storage_key,
@@ -358,6 +359,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     if config.get(CONF_DASHBOARD_FLOW):
+        # The devices' power sensors behind the Flow panel's names
+        state = domain_data[DATA_ENTRIES][entry.entry_id]
+        state["flow_coordinator"] = SolarCubeFlowCoordinator(hass, state)
         # The Flow panel's first answer should not wait for the meters' roles
         entry.async_create_background_task(
             hass, async_prewarm_flow(hass, entry.entry_id), name=f"{DOMAIN}_flow_prewarm"

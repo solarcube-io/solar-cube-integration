@@ -15,21 +15,29 @@ are Home Assistant's own data.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
 
 from .api import SolarCubeApiAuthError, SolarCubeApiRequestError
 from .const import CONF_DATA_BUCKET, DATA_ENTRIES, DOMAIN
-from .flow import classify_meters, flow_energy, flow_power
+from .flow import classify_meters, component_powers, flow_energy, flow_power
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+_LOGGER = logging.getLogger(__name__)
+
 DATA_FLOW_WS_REGISTERED = f"{DOMAIN}_flow_ws_registered"
+# The devices' power sensors (their history behind the panel's names)
+FLOW_UPDATE_INTERVAL = timedelta(seconds=30)
 # The meters' roles are fitted again after this long, or sooner after a failure
 ROLES_MAX_AGE_S = 6 * 3600
 ROLES_RETRY_S = 600
@@ -107,6 +115,29 @@ async def _names(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
     return state["flow_names"]
 
 
+class SolarCubeFlowCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """The power of every device of the Flow panel, for its power sensors: a
+    click on a device in the panel opens the history of its sensor.
+
+    Data: ``{"powers": {component id: W}, "components": [...]}``.
+    """
+
+    def __init__(self, hass: HomeAssistant, state: dict[str, Any]) -> None:
+        super().__init__(hass, _LOGGER, name=f"{DOMAIN}_flow", update_interval=FLOW_UPDATE_INTERVAL)
+        self._state = state
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        roles = await _roles(self.hass, self._state)
+        try:
+            values = await self._state["api"].async_get_flow_power(self._state[CONF_DATA_BUCKET])
+        except SolarCubeApiAuthError as err:
+            raise ConfigEntryAuthFailed("InfluxDB unauthorized") from err
+        except SolarCubeApiRequestError as err:
+            raise UpdateFailed(str(err)) from err
+        result = flow_power(values, roles)
+        return {"powers": component_powers(result), "components": result["components"]}
+
+
 async def async_prewarm_flow(hass: HomeAssistant, entry_id: str) -> None:
     """Fit the meters' roles and load the names at start, so the panel's first
     answer does not wait for them."""
@@ -115,6 +146,8 @@ async def async_prewarm_flow(hass: HomeAssistant, entry_id: str) -> None:
     if state is not None:
         await _roles(hass, state)
         await _names(hass, state)
+        if (coordinator := state.get("flow_coordinator")) is not None:
+            await coordinator.async_refresh()
 
 
 @websocket_api.websocket_command(
