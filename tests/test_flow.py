@@ -77,6 +77,29 @@ class TestClassifyMeters:
         assert roles["meter1"] == "production"
 
 
+class TestRegexes:
+    def test_flux_regex_literals(self) -> None:
+        """Flux regex literals are /.../: every slash inside is escaped, and the
+        fields the panel reads match."""
+
+        import re
+
+        from custom_components.solar_cube.flow import (
+            CLASSIFY_FIELD_REGEX,
+            FLOW_ENERGY_FIELD_REGEX,
+            FLOW_POWER_FIELD_REGEX,
+        )
+
+        for regex in (FLOW_POWER_FIELD_REGEX, FLOW_ENERGY_FIELD_REGEX, CLASSIFY_FIELD_REGEX):
+            assert re.search(r"(?<!\\)/", regex) is None, regex
+        power = re.compile(FLOW_POWER_FIELD_REGEX)
+        assert power.match("ess0/DcDischargePower") and power.match("_sum/GridActivePower")
+        assert not power.match("essCluster0/ActivePower")
+        assert re.match(FLOW_ENERGY_FIELD_REGEX, "evcs1/ActiveProductionEnergy")
+        assert re.match(CLASSIFY_FIELD_REGEX, "meter2/ActivePower")
+        assert not re.match(CLASSIFY_FIELD_REGEX, "evcs0/ActivePower")
+
+
 class TestFlowPower:
     VALUES: ClassVar[dict[str, float]] = {
         "_sum/ProductionActivePower": 4200,

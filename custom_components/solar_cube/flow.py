@@ -21,23 +21,24 @@ from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any
 
+# Flux regex literals are /.../, so a slash in them is written \/.
 # The components' power now and the site's sums
 FLOW_POWER_FIELD_REGEX = (
-    r"^((ess|charger|pvInverter|evcs|meter)[0-9]+/(ActivePower|DcDischargePower|ActualPower)"
-    r"|_sum/(GridActivePower|ProductionActivePower|EssDischargePower|EssActivePower|"
+    r"^((ess|charger|pvInverter|evcs|meter)[0-9]+\/(ActivePower|DcDischargePower|ActualPower)"
+    r"|_sum\/(GridActivePower|ProductionActivePower|EssDischargePower|EssActivePower|"
     r"ConsumptionActivePower))$"
 )
 # The components' energy counters
 FLOW_ENERGY_FIELD_REGEX = (
-    r"^(ess|charger|pvInverter|evcs|meter)[0-9]+/(ActiveProductionEnergy|"
+    r"^(ess|charger|pvInverter|evcs|meter)[0-9]+\/(ActiveProductionEnergy|"
     r"ActiveConsumptionEnergy|ActualEnergy|ActiveChargeEnergy|ActiveDischargeEnergy)$"
 )
 _COMPONENT = re.compile(r"^(ess|charger|pvInverter|evcs|meter)([0-9]+)/(.+)$")
 
 # The sums the meters are fitted to, and the powers that make them up
 CLASSIFY_FIELD_REGEX = (
-    r"^((meter|pvInverter)[0-9]+/ActivePower"
-    r"|_sum/(GridActivePower|ProductionAcActivePower|ConsumptionActivePower))$"
+    r"^((meter|pvInverter)[0-9]+\/ActivePower"
+    r"|_sum\/(GridActivePower|ProductionAcActivePower|ConsumptionActivePower))$"
 )
 
 GROUPS = ("pv", "batteryOut", "batteryIn", "gridIn", "gridOut", "ev", "home")
