@@ -634,6 +634,15 @@ class SolarCubeEnergySankeyCard extends CardBase {
     return new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(kwh);
   }
 
+  /* A value with its unit: kWh, kW, or W below 1 kW in the power mode. */
+  _quantity(value) {
+    if (this._powerMode && value < 1) {
+      const locale = this._hass?.locale?.language || undefined;
+      return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value * 1000)} W`;
+    }
+    return `${this._format(value)} ${this._unit}`;
+  }
+
   _percent(share) {
     const locale = this._hass?.locale?.language || undefined;
     return new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(share);
@@ -732,7 +741,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     }).join("");
     const labels = this._labels(layout.left, "left", width, box) + this._labels(layout.right, "right", width, box);
     const t = this._t;
-    const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._format(node.value)} ${this._unit}`).join(", ");
+    const describe = (nodes) => nodes.map((node) => `${this._name(node.id)} ${this._quantity(node.value)}`).join(", ");
     return `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${escapeHtml(t.summary(describe(layout.left), describe(layout.right)))}">
       <defs>${gradients}</defs><g>${links}</g><g>${nodes}</g><g>${labels}</g></svg>`;
   }
@@ -752,11 +761,15 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const color = nodeColor(side, node.id);
       const entity = this._nodeEntity(node);
       const top = center - lineHeight / 2;
+      const quantity = this._quantity(node.value);
+      const split = quantity.lastIndexOf(" ");
+      const number = quantity.slice(0, split);
+      const unit = quantity.slice(split + 1);
       return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} data-node-label="${side}:${node.id}">
         <title>${escapeHtml(this._t.history)}</title>
         <rect x="${pillX}" y="${top}" width="${pillWidth}" height="${pillHeight}" rx="${pillHeight / 2}" fill="${color}"/>
         <text class="label-name" x="${pillX + pillWidth / 2}" y="${top + 15.5}" text-anchor="middle" fill="${textOn(color)}">${escapeHtml(name)}</text>
-        <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(this._format(node.value))}</tspan><tspan class="label-unit"> ${this._unit}</tspan></text>
+        <text x="${x}" y="${top + 46}" text-anchor="${anchor}"><tspan class="label-value">${escapeHtml(number)}</tspan><tspan class="label-unit"> ${escapeHtml(unit)}</tspan></text>
         <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
       </g>`;
     }).join("");
@@ -779,7 +792,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const share = source && source.value > 0 ? link.value / source.value : 0;
       return `<tr><td>${swatch("left", link.source)}${escapeHtml(this._name(link.source))}</td>
         <td>${swatch("right", link.sink)}${escapeHtml(this._name(link.sink))}</td>
-        <td class="num">${escapeHtml(this._format(link.value))} ${this._unit}</td>
+        <td class="num">${escapeHtml(this._quantity(link.value))}</td>
         <td class="num">${escapeHtml(this._percent(share))}</td></tr>`;
     }).join("");
     return `<table><thead><tr><th>${escapeHtml(t.from)}</th><th>${escapeHtml(t.to)}</th>
@@ -832,12 +845,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
       if (link) {
         const share = source && source.value > 0 ? link.value / source.value : 0;
         html = `<b>${escapeHtml(this._name(link.source))} → ${escapeHtml(this._name(link.sink))}</b><br>
-          ${escapeHtml(this._format(link.value))} ${this._unit} <span class="muted">· ${escapeHtml(this._percent(share))} ${escapeHtml(this._t.ofSource)}</span>`;
+          ${escapeHtml(this._quantity(link.value))} <span class="muted">· ${escapeHtml(this._percent(share))} ${escapeHtml(this._t.ofSource)}</span>`;
       }
     } else if (nodeElement) {
       const node = this._nodes?.[Number(nodeElement.dataset.node)];
       if (node) {
-        html = `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._format(node.value))} ${this._unit} <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
+        html = `<b>${escapeHtml(this._name(node.id))}</b><br>${escapeHtml(this._quantity(node.value))} <span class="muted">· ${escapeHtml(this._percent(node.share))}</span>`;
       }
     }
     const tip = this.shadowRoot.querySelector(".tip");
