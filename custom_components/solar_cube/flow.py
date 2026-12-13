@@ -185,7 +185,9 @@ def _ess_power(channels: Mapping[str, float]) -> float | None:
 
 
 def flow_power(values: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str, Any]:
-    """The power flowing now [W]: the sums and, per group, the devices.
+    """The power flowing now (or at a past moment) [W]: the sums and, per group,
+    the devices, every device of the group also at 0 W (a battery and a grid
+    meter in both of theirs), so the panel can show all of them.
 
     ``values`` are the latest values of the FLOW_POWER_FIELD_REGEX fields; ``roles``
     the meter roles from ``classify_meters``.
@@ -195,8 +197,10 @@ def flow_power(values: Mapping[str, Any], roles: Mapping[str, str]) -> dict[str,
     devices: dict[str, list[dict[str, Any]]] = {group: [] for group in GROUPS}
 
     def add(group: str, component_id: str, power: float | None) -> None:
-        if power is not None and power > 0:
-            devices[group].append({"id": component_id, "kind": _kind(component_id), "value": power})
+        if power is not None:
+            devices[group].append(
+                {"id": component_id, "kind": _kind(component_id), "value": max(0.0, power)}
+            )
 
     for component_id in sorted(components, key=_order):
         channels = components[component_id]

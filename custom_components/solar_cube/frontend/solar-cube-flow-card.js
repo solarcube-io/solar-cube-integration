@@ -4,9 +4,10 @@
  * The site's flows as a Sankey (solar-cube-energy-sankey-card, embedded, with the
  * devices behind each source and sink), in the tiles and colours of the EV and
  * HVAC panels. A Power / Energy toggle beside the
- * title: Power (the default) shows the power flowing now; Energy shows the energy
- * of a chosen period, with a period selector (day, week, month, year; previous,
- * next, today and a date picker).
+ * title: Power (the default) shows the power flowing now, with a slider back
+ * over the last 24 hours (-24 h, -12 h, -6 h, -3 h, -1 h, now); Energy shows the
+ * energy of a chosen period, with a period selector (day, week, month, year;
+ * previous, next, today and a date picker).
  *
  * Periods are calendar periods in the time zone the user's profile asks for
  * (Home Assistant's "server" or the browser's), weeks from the profile's first
@@ -26,6 +27,9 @@ const FLOW_TEXTS = {
     next: "Next period",
     pick: "Choose a date",
     period: "Period",
+    now: "Now",
+    moment: "Moment of the last 24 hours",
+    ago: (hours, minutes) => `−${hours ? `${hours} h` : ""}${hours && minutes ? " " : ""}${minutes ? `${minutes} min` : ""}`,
   },
   pl: {
     title: "Przepływ",
@@ -37,6 +41,9 @@ const FLOW_TEXTS = {
     next: "Następny okres",
     pick: "Wybierz datę",
     period: "Okres",
+    now: "Teraz",
+    moment: "Chwila z ostatnich 24 godzin",
+    ago: (hours, minutes) => `−${hours ? `${hours} h` : ""}${hours && minutes ? " " : ""}${minutes ? `${minutes} min` : ""}`,
   },
 };
 
@@ -48,6 +55,13 @@ const UNIT_STORAGE_KEY = "solar-cube-flow-unit";
 // How often a period that includes now is checked for its end
 const ROLLOVER_CHECK_MS = 60 * 1000;
 const SANKEY_HEIGHT = 440;
+// The power slider: hours ago at its evenly spaced ticks, finer towards now
+const SLIDER_TICKS = [24, 12, 6, 3, 1, 0];
+const SLIDER_STEPS = 100; // per tick interval
+// A release this close to a tick (in slider steps) lands on it
+const SLIDER_SNAP = 6;
+// While the slider moves, the moment is asked for once it rests this long
+const SLIDER_DEBOUNCE_MS = 250;
 const SANKEY_TAG = "solar-cube-energy-sankey-card";
 
 /* A calendar date {year, month (0-11), day}, normalised (day 0 = the last day of
@@ -67,6 +81,22 @@ function periodStart(unit, date, firstWeekday = 1) {
     return civil(date.year, date.month, date.day - ((weekday - firstWeekday + 7) % 7));
   }
   return civil(date.year, date.month, date.day);
+}
+
+/* Minutes ago at slider value `value` (0 = 24 h ago ... max = now), linear
+ * between the ticks, to the minute. */
+function sliderMinutes(value) {
+  const position = Math.min(Math.max(value / SLIDER_STEPS, 0), SLIDER_TICKS.length - 1);
+  const index = Math.min(Math.floor(position), SLIDER_TICKS.length - 2);
+  const fraction = position - index;
+  const hours = SLIDER_TICKS[index] + (SLIDER_TICKS[index + 1] - SLIDER_TICKS[index]) * fraction;
+  return Math.round(hours * 60);
+}
+
+/* The slider value of a tick close to `value`, or `value` itself. */
+function snapSlider(value) {
+  const tick = Math.round(value / SLIDER_STEPS) * SLIDER_STEPS;
+  return Math.abs(tick - value) <= SLIDER_SNAP ? tick : value;
 }
 
 /* The first day of the period `steps` periods after the one starting at `start`. */
@@ -169,6 +199,17 @@ const FLOW_STYLE = `
   .range { min-width: 9em; text-align: center; font-size: 14px; color: var(--primary-text-color); padding: 0 4px; }
   .range::first-letter { text-transform: uppercase; }
   [hidden] { display: none !important; }
+  /* Power: the moment slider */
+  .controls.moment-controls { flex: 1 1 480px; justify-content: flex-end; }
+  .timeline { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 640px; }
+  .when { min-width: 8.5em; text-align: right; font-size: 14px; font-weight: 600; color: var(--primary-text-color); font-variant-numeric: tabular-nums; }
+  .when.live { color: var(--sc-line); }
+  .track { flex: 1; min-width: 260px; }
+  .track input { width: 100%; margin: 0; accent-color: var(--sc-line); cursor: pointer; }
+  .ticks { display: flex; justify-content: space-between; padding: 0 8px; margin-top: 2px; }
+  .ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; font-size: 11px; color: var(--secondary-text-color); }
+  .ticks span.now { color: var(--sc-line); font-weight: 600; }
+  @media (max-width: 600px) { .controls.moment-controls { flex-basis: auto; } .timeline { flex-direction: column; align-items: stretch; gap: 4px; } .when { text-align: left; min-width: 0; } .track { min-width: 0; } }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .units { display: inline-flex; border: 1px solid var(--sc-soft); border-radius: 18px; overflow: hidden; }
   .units button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--primary-text-color); padding: 6px 12px; cursor: pointer; }
@@ -277,8 +318,9 @@ class SolarCubeFlowCard extends FlowCardBase {
       // Storage blocked: the configured or default unit
     }
     this._unit = UNITS.includes(unit) ? unit : "day";
-    // Power first, every time the panel opens
+    // Power first, every time the panel opens, at now
     this._mode = MODES.includes(this._config?.mode) ? this._config.mode : "power";
+    this._slider = SLIDER_STEPS * (SLIDER_TICKS.length - 1);
     this._start = periodStart(this._unit, this._today(), this._firstWeekday);
   }
 
@@ -336,6 +378,8 @@ class SolarCubeFlowCard extends FlowCardBase {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
       this.shadowRoot.addEventListener("change", (event) => this._onPick(event));
+      this.shadowRoot.addEventListener("input", (event) => this._onSlide(event, false));
+      this.shadowRoot.addEventListener("change", (event) => this._onSlide(event, true));
       this.shadowRoot.innerHTML = `<style>${FLOW_STYLE}</style>
         <ha-card>
           <div class="columns">
@@ -375,6 +419,17 @@ class SolarCubeFlowCard extends FlowCardBase {
           <div class="name">${flowEscape(this._config?.title || t.title)}</div>
           <div class="mode" role="group" aria-label="${flowEscape(t.mode)}">${modes}</div>
         </div>
+        <div class="controls moment-controls"${energy ? " hidden" : ""}>
+          <div class="timeline">
+            <div class="when" aria-live="polite"></div>
+            <div class="track">
+              <input type="range" class="moment" min="0" max="${SLIDER_STEPS * (SLIDER_TICKS.length - 1)}" step="1" value="${this._slider}" aria-label="${flowEscape(t.moment)}">
+              <div class="ticks">${SLIDER_TICKS.map((hours) => (hours
+                ? `<span>−${hours} h</span>`
+                : `<span class="now">${flowEscape(t.now.toUpperCase())}</span>`)).join("")}</div>
+            </div>
+          </div>
+        </div>
         <div class="controls"${energy ? "" : " hidden"}>
           <div class="units" role="group" aria-label="${flowEscape(t.period)}">${units}</div>
           <div class="nav">
@@ -386,11 +441,13 @@ class SolarCubeFlowCard extends FlowCardBase {
           </div>
         </div>
       </div>`;
+    this._showMoment();
     this.shadowRoot.querySelector(".flow .power").hidden = energy;
     this.shadowRoot.querySelector(".flow .energy").hidden = !energy;
     const sankeys = this._sankeys || {};
     if (sankeys.power) {
       sankeys.power.hass = this._hass;
+      sankeys.power.at = this._moment();
       // Asked for every 10 s only while the Power view is shown
       sankeys.power.active = !energy;
     }
@@ -417,6 +474,53 @@ class SolarCubeFlowCard extends FlowCardBase {
     }
   }
 
+  /* The slider's moment: null for now, else the minute that many minutes ago. */
+  _moment() {
+    const minutes = sliderMinutes(this._slider);
+    if (!minutes) return null;
+    if (!this._momentAt || this._momentAt.minutes !== minutes) {
+      const at = new Date(Date.now() - minutes * 60000);
+      at.setSeconds(0, 0);
+      this._momentAt = { minutes, at };
+    }
+    return this._momentAt.at;
+  }
+
+  /* The moment in words beside the slider: now, or the time and how long ago. */
+  _showMoment() {
+    const when = this.shadowRoot?.querySelector(".when");
+    const input = this.shadowRoot?.querySelector("input.moment");
+    if (!when) return;
+    const t = this._t;
+    const minutes = sliderMinutes(this._slider);
+    let text = t.now;
+    if (minutes) {
+      const at = this._moment();
+      const time = new Intl.DateTimeFormat(this._lang, { hour: "2-digit", minute: "2-digit", timeZone: this._timeZone }).format(at);
+      text = `${time} · ${t.ago(Math.floor(minutes / 60), minutes % 60)}`;
+    }
+    when.textContent = text;
+    when.classList.toggle("live", !minutes);
+    if (input) input.setAttribute("aria-valuetext", text);
+  }
+
+  /* Moving the slider: the words at once, the moment once it rests; let go near
+   * a tick, it lands on it. The toolbar is not redrawn, so dragging goes on. */
+  _onSlide(event, released) {
+    const input = event.composedPath().find((element) => element.classList?.contains("moment"));
+    if (!input) return;
+    this._slider = released ? snapSlider(Number(input.value)) : Number(input.value);
+    if (released) input.value = String(this._slider);
+    this._momentAt = undefined;
+    this._showMoment();
+    window.clearTimeout(this._slideTimer);
+    const apply = () => {
+      if (this._sankeys?.power) this._sankeys.power.at = this._moment();
+    };
+    if (released) apply();
+    else this._slideTimer = window.setTimeout(apply, SLIDER_DEBOUNCE_MS);
+  }
+
   _onPick(event) {
     const input = event.composedPath().find((element) => element instanceof HTMLInputElement && element.type === "date");
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input?.value || "");
@@ -436,5 +540,5 @@ if (typeof customElements !== "undefined" && !customElements.get("solar-cube-flo
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { civil, periodStart, shiftPeriod, wallClock, zonedMidnight, periodRange };
+  module.exports = { civil, periodStart, shiftPeriod, wallClock, zonedMidnight, periodRange, sliderMinutes, snapSlider, SLIDER_TICKS, SLIDER_STEPS };
 }

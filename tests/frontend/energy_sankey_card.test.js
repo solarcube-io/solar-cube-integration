@@ -127,5 +127,16 @@ close(pvLinks[0].to.y, pvNode.y, "stacked from the node's top");
 for (const d of [...dl.left, ...dl.right]) assert.ok(d.y >= 6 && d.y + d.height <= 454 + 1e-9, `${d.id} inside the box`);
 const home = dl.right.filter((d) => d.group === "home");
 close(home.reduce((sum, d) => sum + d.share, 0), 1, "the house's devices share it all");
+// Each device in a row of its own: rows at least 44 px apart, the bar centred in it
+for (const column of [dl.left, dl.right]) {
+  for (let i = 1; i < column.length; i += 1) assert.ok(column[i].center - column[i - 1].center >= 44 - 1e-9, "rows apart");
+  for (const d of column) close(d.y + d.height / 2, d.center, `${d.id} bar centred on its label`);
+}
+// Power view: every device, also at 0 W (idle marks), also of a node at 0
+const idleSets = { left: { battery: [{ id: "ess0", kind: "ess", value: 0 }, { id: "ess1", kind: "ess", value: 0 }] }, right: {} };
+const idle = m.layoutDevices(groupLayout, idleSets, { top: 6, bottom: 454, minHeight: 2 }, true);
+assert.deepStrictEqual(idle.left.map((d) => [d.id, d.idle, d.height]), [["ess0", true, 6], ["ess1", true, 6]]);
+assert.strictEqual(m.layoutDevices(groupLayout, idleSets, { top: 6, bottom: 454, minHeight: 2 }).left.length, 0, "without keepZero no idle devices");
+assert.ok(idle.height >= 88, "the column's height");
 
 console.log("all flow/layout checks passed");

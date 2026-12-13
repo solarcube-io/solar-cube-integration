@@ -43,4 +43,16 @@ assert.strictEqual(iso(r.end), "2026-12-31T23:00:00.000Z");
 const wall = m.wallClock(new Date("2026-12-12T23:30:00Z"), "Europe/Warsaw");
 assert.deepStrictEqual([wall.year, wall.month, wall.day, wall.hour, wall.minute], [2026, 11, 13, 0, 30]);
 
+// The power slider: evenly spaced ticks -24, -12, -6, -3, -1 h and now, linear between
+const max = m.SLIDER_STEPS * (m.SLIDER_TICKS.length - 1);
+assert.strictEqual(m.sliderMinutes(max), 0, "the right end is now");
+assert.strictEqual(m.sliderMinutes(0), 24 * 60, "the left end is 24 h ago");
+assert.deepStrictEqual(m.SLIDER_TICKS.map((_, i) => m.sliderMinutes(i * m.SLIDER_STEPS)), [1440, 720, 360, 180, 60, 0]);
+assert.strictEqual(m.sliderMinutes(1.5 * m.SLIDER_STEPS), 9 * 60, "halfway between -12 h and -6 h");
+assert.strictEqual(m.sliderMinutes(4.5 * m.SLIDER_STEPS), 30, "halfway between -1 h and now");
+assert.strictEqual(m.sliderMinutes(max + 50), 0, "never in the future");
+assert.strictEqual(m.snapSlider(397), 400, "let go near a tick, it lands on it");
+assert.strictEqual(m.snapSlider(380), 380, "away from a tick it stays");
+assert.strictEqual(m.snapSlider(max - 3), max, "near now is now");
+
 console.log("all flow card period checks passed");

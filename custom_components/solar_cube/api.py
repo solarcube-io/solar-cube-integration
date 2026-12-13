@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import influxdb_client
@@ -621,11 +621,19 @@ class SolarCubeApi:
             for record in table.records
         }
 
-    async def async_get_flow_power(self, bucket: str) -> dict[str, Any]:
-        """The latest power of every component and the site's sums (flow panel)."""
+    async def async_get_flow_power(
+        self, bucket: str, at: datetime | None = None
+    ) -> dict[str, Any]:
+        """The power of every component and the site's sums (flow panel): the
+        latest, or the last values before ``at``."""
 
+        range_clause = (
+            f"range(start: {_flux_time(at - timedelta(minutes=2))}, stop: {_flux_time(at)})"
+            if at is not None
+            else "range(start: -2m)"
+        )
         return await self._async_field_values(
-            bucket, FLOW_POWER_FIELD_REGEX, "flow_power", "range(start: -2m)", "last"
+            bucket, FLOW_POWER_FIELD_REGEX, "flow_power", range_clause, "last"
         )
 
     async def async_get_flow_counters(

@@ -123,18 +123,21 @@ class TestFlowPower:
 
     def test_devices_per_group(self) -> None:
         result = flow_power(self.VALUES, self.ROLES)
-        ids = {group: [d["id"] for d in devices] for group, devices in result["devices"].items()}
-        assert ids == {
-            "pv": ["charger0", "meter1"],
-            "batteryOut": [],
-            # A hybrid's own power is its DC power
-            "batteryIn": ["ess0", "ess1"],
-            "gridIn": [],
-            "gridOut": ["meter0"],
-            "ev": ["evcs0"],
-            "home": ["meter3"],
+        values = {
+            group: {d["id"]: d["value"] for d in devices}
+            for group, devices in result["devices"].items()
         }
-        assert result["devices"]["batteryIn"][0]["value"] == 1000
+        # Every device of a group, at 0 W too; a battery and a grid meter in both
+        assert values == {
+            "pv": {"charger0": 2500, "charger1": 0, "meter1": 1700},
+            "batteryOut": {"ess0": 0, "ess1": 0},
+            # A hybrid's own power is its DC power
+            "batteryIn": {"ess0": 1000, "ess1": 500},
+            "gridIn": {"meter0": 0},
+            "gridOut": {"meter0": 800},
+            "ev": {"evcs0": 900, "evcs1": 0},
+            "home": {"meter3": 300},
+        }
         # Every device, also those without a flow now, so that names keep their number
         assert [c["id"] for c in result["components"]] == [
             "charger0", "charger1", "ess0", "ess1", "evcs0", "evcs1", "meter0", "meter1", "meter3",
@@ -150,7 +153,7 @@ class TestFlowPower:
 
     def test_without_roles_the_meters_are_left_out(self) -> None:
         result = flow_power(self.VALUES, {})
-        assert [d["id"] for d in result["devices"]["pv"]] == ["charger0"]
+        assert [d["id"] for d in result["devices"]["pv"]] == ["charger0", "charger1"]
         assert result["devices"]["gridOut"] == []
 
     def test_ess_active_power_without_ess_discharge_power(self) -> None:
@@ -223,11 +226,28 @@ class TestWebsocket:
         response = await client.receive_json()
         assert response["success"], response
         assert response["result"]["roles"]["meter0"] == "grid"
-        assert [d["id"] for d in response["result"]["devices"]["ev"]] == ["evcs0"]
+        assert [d["id"] for d in response["result"]["devices"]["ev"]] == ["evcs0", "evcs1"]
+        assert api.async_get_flow_power.await_args.args[1] is None
         # The roles are fitted once and kept
         await client.send_json({"id": 2, "type": "solar_cube/flow_power"})
         assert (await client.receive_json())["success"]
         assert api.async_get_meter_series.await_count == 1
+
+    async def test_power_at_a_past_moment(self, hass, hass_ws_client, api) -> None:
+        from homeassistant.util import dt as dt_util
+
+        client = await hass_ws_client(hass)
+        moment = dt_util.utcnow() - timedelta(hours=3)
+        await client.send_json({"id": 1, "type": "solar_cube/flow_power", "time": moment.isoformat()})
+        assert (await client.receive_json())["success"]
+        assert api.async_get_flow_power.await_args.args[1] == moment
+        # A moment not yet past is now
+        future = dt_util.utcnow() + timedelta(minutes=5)
+        await client.send_json({"id": 2, "type": "solar_cube/flow_power", "time": future.isoformat()})
+        assert (await client.receive_json())["success"]
+        assert api.async_get_flow_power.await_args.args[1] is None
+        await client.send_json({"id": 3, "type": "solar_cube/flow_power", "time": "yesterday"})
+        assert (await client.receive_json())["error"]["code"] == "invalid_format"
 
     async def test_energy(self, hass, hass_ws_client, api) -> None:
         from homeassistant.util import dt as dt_util

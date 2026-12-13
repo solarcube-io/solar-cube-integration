@@ -67,6 +67,8 @@ async def _roles(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "solar_cube/flow_power",
+        # A past moment (the panel's slider over the last 24 h); now without it
+        vol.Optional("time"): str,
         vol.Optional("entry_id"): str,
     }
 )
@@ -74,15 +76,24 @@ async def _roles(hass: HomeAssistant, state: dict[str, Any]) -> dict[str, str]:
 async def ws_flow_power(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The power flowing now [W]: OpenEMS's sums and the devices per group."""
+    """The power flowing now, or at ``time`` [W]: OpenEMS's sums and the devices
+    per group."""
 
+    at = None
+    if "time" in msg:
+        at = dt_util.parse_datetime(msg["time"])
+        if at is None:
+            connection.send_error(msg["id"], "invalid_format", "Invalid time")
+            return
+        if at >= dt_util.utcnow():
+            at = None
     state = _entry_state(hass, msg.get("entry_id"))
     if state is None:
         connection.send_error(msg["id"], "not_loaded", "Solar Cube is not loaded")
         return
     roles = await _roles(hass, state)
     try:
-        values = await state["api"].async_get_flow_power(state[CONF_DATA_BUCKET])
+        values = await state["api"].async_get_flow_power(state[CONF_DATA_BUCKET], at)
     except (SolarCubeApiAuthError, SolarCubeApiRequestError) as err:
         connection.send_error(msg["id"], "influxdb", str(err))
         return

@@ -44,6 +44,7 @@ const TEXTS = {
     loading: "Loading…",
     empty: "No energy in the selected period.",
     emptyPower: "No power is flowing right now.",
+    noData: "No readings from that moment.",
     missing: "The Solar Cube energy totals were not found.",
     missingPower: "The Solar Cube power sensors were not found.",
     error: "The statistics could not be read.",
@@ -76,6 +77,7 @@ const TEXTS = {
     loading: "Ładowanie…",
     empty: "Brak energii w wybranym okresie.",
     emptyPower: "W tej chwili nie płynie żadna moc.",
+    noData: "Brak odczytów z tej chwili.",
     missing: "Nie znaleziono liczników energii Solar Cube.",
     missingPower: "Nie znaleziono czujników mocy Solar Cube.",
     error: "Nie udało się odczytać statystyk.",
@@ -335,15 +337,18 @@ function layoutSankey(flows, withEv, box) {
 }
 
 /* The devices of a node scaled to its value (they never add up to more); the part
- * they do not cover, beyond `restShare`, is a device "rest" of its own. */
-function composeDevices(value, devices, restShare = 0.02) {
-  const list = (devices || []).filter((device) => device.value > 0);
+ * they do not cover, beyond `restShare`, is a device "rest" of its own. With
+ * `keepZero` (the power view) devices at 0 stay, also those of a node at 0. */
+function composeDevices(value, devices, restShare = 0.02, keepZero = false) {
+  const list = (devices || []).filter((device) => device.value > 0 || (keepZero && device.value === 0));
   const total = list.reduce((sum, device) => sum + device.value, 0);
-  if (!(value > 0) || !(total > 0)) return [];
-  const factor = total > value ? value / total : 1;
+  if (!keepZero && (!(value > 0) || !(total > 0))) return [];
+  if (!list.length) return [];
+  const node = value > 0 ? value : 0;
+  const factor = total > node ? node / total : 1;
   const out = list.map((device) => ({ ...device, value: device.value * factor }));
-  const rest = value - total * factor;
-  if (rest > restShare * value) out.push({ id: "rest", kind: "rest", value: rest });
+  const rest = node - total * factor;
+  if (node > 0 && rest > restShare * node) out.push({ id: "rest", kind: "rest", value: rest });
   return out;
 }
 
@@ -369,48 +374,47 @@ function deviceNames(devices, kinds) {
 }
 
 /* The device columns beside a group layout (layoutSankey in the inner box): per
- * group node its devices (composeDevices), stacked around the node in the outer
- * columns, and the links between devices and nodes. `deviceSets` maps
- * {left|right: {node id: devices}}; `box` gives top, bottom, minHeight. */
-function layoutDevices(groups, deviceSets, box, deviceGap = 3, stackGap = 10) {
+ * group node its devices (composeDevices), each in a row of its own of at least
+ * `slot` px (its label beside its bar), the rows of a node together and the
+ * nodes `groupGap` apart, the column centred in `box` (top, bottom, minHeight);
+ * and the links between devices and nodes. `deviceSets` maps
+ * {left|right: {node id: devices}}. A device without a flow (`keepZero`) is a
+ * small idle mark. `height` is the taller column's height. */
+function layoutDevices(groups, deviceSets, box, keepZero = false, slot = 44, groupGap = 10) {
   const k = groups.scale;
-  const out = { left: [], right: [], links: [] };
+  const out = { left: [], right: [], links: [], height: 0 };
   for (const side of ["left", "right"]) {
-    const stacks = [];
+    const rows = [];
+    let cursor = 0;
     for (const node of groups[side]) {
-      const devices = composeDevices(node.value, deviceSets[side]?.[node.id]);
+      const devices = composeDevices(node.value, deviceSets[side]?.[node.id], 0.02, keepZero);
       if (!devices.length) continue;
-      const heights = devices.map((device) => Math.max(device.value * k, box.minHeight));
-      const height = heights.reduce((sum, h) => sum + h, 0) + (devices.length - 1) * deviceGap;
-      stacks.push({ node, devices, heights, height, top: node.y + node.height / 2 - height / 2 });
-    }
-    // Stacks in node order, apart and inside the box
-    for (let i = 0; i < stacks.length; i += 1) {
-      const min = i === 0 ? box.top : stacks[i - 1].top + stacks[i - 1].height + stackGap;
-      stacks[i].top = Math.max(stacks[i].top, min);
-    }
-    for (let i = stacks.length - 1; i >= 0; i -= 1) {
-      const max = i === stacks.length - 1 ? box.bottom - stacks[i].height : stacks[i + 1].top - stackGap - stacks[i].height;
-      stacks[i].top = Math.max(box.top, Math.min(stacks[i].top, max));
-    }
-    for (const stack of stacks) {
-      let y = stack.top;
+      if (rows.length) cursor += groupGap;
       let offset = 0;
-      stack.devices.forEach((device, index) => {
-        const placed = {
-          ...device, side, group: stack.node.id, y, height: stack.heights[index],
-          share: stack.node.value > 0 ? device.value / stack.node.value : 0,
-        };
-        out[side].push(placed);
-        const span = stack.node.value > 0 ? (device.value / stack.node.value) * stack.node.height : 0;
-        const nodeEnd = { y: stack.node.y + offset, height: span };
-        const deviceEnd = { y, height: stack.heights[index] };
-        out.links.push({ side, device: placed, group: stack.node.id, value: device.value,
-          from: side === "left" ? deviceEnd : nodeEnd, to: side === "left" ? nodeEnd : deviceEnd });
+      for (const device of devices) {
+        const idle = !(device.value > 0);
+        const height = idle ? 6 : Math.max(device.value * k, box.minHeight);
+        const size = Math.max(slot, height + 8);
+        const span = node.value > 0 ? (device.value / node.value) * node.height : 0;
+        rows.push({
+          device: { ...device, side, group: node.id, idle, height, center: cursor + size / 2,
+            share: node.value > 0 ? device.value / node.value : 0 },
+          nodeEnd: { y: node.y + offset, height: span },
+        });
         offset += span;
-        y += stack.heights[index] + deviceGap;
-      });
+        cursor += size;
+      }
     }
+    const shift = box.top + Math.max(0, (box.bottom - box.top - cursor) / 2);
+    for (const { device, nodeEnd } of rows) {
+      device.center += shift;
+      device.y = device.center - device.height / 2;
+      out[side].push(device);
+      const deviceEnd = { y: device.y, height: device.height };
+      out.links.push({ side, device, group: device.group, value: device.value,
+        from: side === "left" ? deviceEnd : nodeEnd, to: side === "left" ? nodeEnd : deviceEnd });
+    }
+    out.height = Math.max(out.height, cursor);
   }
   return out;
 }
@@ -497,6 +501,15 @@ class SolarCubeEnergySankeyCard extends CardBase {
   set active(value) {
     this._active = value !== false;
     if (this._active) this._poll();
+  }
+
+  /* The power view's moment: a past Date (the Flow panel's slider), or null for
+   * now, asked again every 10 s. */
+  set at(value) {
+    const next = value instanceof Date ? value : null;
+    if ((next?.getTime() ?? null) === (this._at?.getTime() ?? null)) return;
+    this._at = next;
+    this._poll();
   }
 
   set hass(hass) {
@@ -629,7 +642,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
     this._connectedAt = Date.now();
     if (this._powerMode) {
       if (!this._liveUnsupported) {
-        this._pollTimer = window.setInterval(() => this._poll(), POWER_POLL_MS);
+        this._pollTimer = window.setInterval(() => {
+          if (!this._at) this._poll();
+        }, POWER_POLL_MS);
         this._poll();
       }
       return;
@@ -721,15 +736,21 @@ class SolarCubeEnergySankeyCard extends CardBase {
    * shown and active; without the command (an older integration) the sensors'
    * states, as they change. */
   async _poll() {
-    if (!this._powerMode || this._liveUnsupported || !this._hass || this._polling) return;
+    if (!this._powerMode || this._liveUnsupported || !this._hass) return;
     if (this._active === false || !this.isConnected) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    this._polling = true;
+    if (!this._at && typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    // Only the answer to the latest question counts (the slider asks often)
+    this._pollRequest = (this._pollRequest || 0) + 1;
+    const request = this._pollRequest;
+    const message = { type: "solar_cube/flow_power" };
+    if (this._at) message.time = this._at.toISOString();
     try {
-      const result = await this._hass.callWS({ type: "solar_cube/flow_power" });
+      const result = await this._hass.callWS(message);
+      if (request !== this._pollRequest) return;
       this._live = true;
       this._applyPower(result);
     } catch (err) {
+      if (request !== this._pollRequest) return;
       if (err?.code === "unknown_command") {
         this._liveUnsupported = true;
         window.clearInterval(this._pollTimer);
@@ -739,8 +760,6 @@ class SolarCubeEnergySankeyCard extends CardBase {
       this._live = false;
       this._signature = undefined;
       this._updatePower();
-    } finally {
-      this._polling = false;
     }
   }
 
@@ -758,10 +777,16 @@ class SolarCubeEnergySankeyCard extends CardBase {
       ...Object.entries(devices).flatMap(([group, list]) => list.map((device) => `${group}:${device.id}:${Math.round(device.value * 100)}`))].join("|");
     if (signature === this._signature) return;
     this._signature = signature;
+    if (!["pv", "ess", "grid"].some((field) => Number.isFinite(watts[field]))) {
+      // A past moment without data (e.g. the device was offline)
+      this._state = { status: "nodata" };
+      this._scheduleRender();
+      return;
+    }
     this._state = {
       status: "ready",
       flows: sumBuckets([powerBucket(watts)], evInHome),
-      withEv: chargerIds.length > 0 || (result?.devices?.ev || []).length > 0,
+      withEv: chargerIds.length > 0 || (result?.components || []).some((component) => component.kind === "evcs"),
       ids,
       chargers,
       devices: this._config.devices === true ? devices : undefined,
@@ -904,6 +929,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const state = this._state || { status: "loading" };
     if (state.status === "missing") body = `<div class="message">${escapeHtml(this._powerMode ? t.missingPower : t.missing)}</div>`;
     else if (state.status === "error") body = `<div class="message">${escapeHtml(t.error)}</div>`;
+    else if (state.status === "nodata") body = `<div class="message">${escapeHtml(t.noData)}</div>`;
     else if (state.status !== "ready") body = `<div class="message">${escapeHtml(t.loading)}</div>`;
     else body = this._view === "table" ? this._table(state) : this._chart(state);
     const toggle = state.status === "ready"
@@ -1001,14 +1027,25 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const c3 = width - labelWidth - 8 - bar;
     const c1 = Math.round(c0 + (c3 - c0) * 0.3);
     const c2 = Math.round(c0 + (c3 - c0) * 0.7) - bar;
-    const counted = layoutSankey(state.flows, state.withEv, { top: 0, bottom: 100, gap: 0, minHeight: 0 });
-    const count = (side) => counted[side].reduce((n, node) => n + composeDevices(node.value, deviceSets[side][node.id]).length, 0);
-    const height = Math.max(Number(this._config.height) || 340, Math.max(count("left"), count("right")) * labelLine + 16);
-    const groups = layoutSankey(state.flows, state.withEv, { x0: c1, x1: c2, top: 6 + pill, bottom: height - 6, gap: 14 + pill, bar, minHeight: 2 });
+    const keepZero = this._powerMode;
+    // The groups in the configured height; taller device columns make the chart
+    // taller, the groups centred in it
+    const base = Number(this._config.height) || 340;
+    const groups = layoutSankey(state.flows, state.withEv, { x0: c1, x1: c2, top: 6 + pill, bottom: base - 6, gap: 14 + pill, bar, minHeight: 2 });
     if (!(groups.leftTotal > 0) && !(groups.rightTotal > 0)) {
       return `<div class="message">${escapeHtml(this._powerMode ? t.emptyPower : t.empty)}</div>`;
     }
-    const devices = layoutDevices(groups, deviceSets, { top: 6, bottom: height - 6, minHeight: 2 });
+    const columns = layoutDevices(groups, deviceSets, { top: 6, bottom: base - 6, minHeight: 2 }, keepZero, labelLine);
+    const height = Math.max(base, Math.ceil(columns.height) + 12);
+    const lower = (height - base) / 2;
+    if (lower > 0) {
+      for (const node of [...groups.left, ...groups.right]) node.y += lower;
+      for (const link of groups.links) {
+        link.from = { ...link.from, y: link.from.y + lower };
+        link.to = { ...link.to, y: link.to.y + lower };
+      }
+    }
+    const devices = layoutDevices(groups, deviceSets, { top: 6, bottom: height - 6, minHeight: 2 }, keepZero, labelLine);
     const opacity = this._dark ? 0.6 : 0.55;
     const groupNodes = [...groups.left, ...groups.right];
     const deviceNodes = [...devices.left, ...devices.right];
@@ -1029,20 +1066,22 @@ class SolarCubeEnergySankeyCard extends CardBase {
     };
     const groupLinks = groups.links.map((link, index) => `<path class="link" data-link="${index}" d="${ribbon(c1 + bar, c2, link.from, link.to)}" fill="url(#sc-flow-${index})" fill-opacity="${opacity}" data-opacity="${opacity}"/>`).join("");
     const deviceLinks = devices.links.map((link, index) => {
+      if (!(link.value > 0)) return "";
       const d = link.side === "left" ? ribbon(c0 + bar, c1, link.from, link.to) : ribbon(c2 + bar, c3, link.from, link.to);
       return `<path class="link" data-link="${groups.links.length + index}" d="${d}" fill="${nodeColor(link.side, link.group)}" fill-opacity="${opacity}" data-opacity="${opacity}"/>`;
     }).join("");
     const gradients = groups.links.map((link, index) => `<linearGradient id="sc-flow-${index}" gradientUnits="userSpaceOnUse" x1="${c1 + bar}" y1="0" x2="${c2}" y2="0">
         <stop offset="0" stop-color="${nodeColor("left", link.source)}"/><stop offset="1" stop-color="${nodeColor("right", link.sink)}"/></linearGradient>`).join("");
     const rect = (index, x, node, color, entity) => (node.height > 0
-      ? `<rect class="node" data-node="${index}"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} x="${x}" y="${node.y}" width="${bar}" height="${node.height}" rx="4" fill="${color}"/>`
+      ? `<rect class="node" data-node="${index}"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""} x="${x}" y="${node.y}" width="${bar}" height="${node.height}" rx="${node.idle ? 3 : 4}" fill="${color}"${node.idle ? ' fill-opacity="0.45"' : ""}/>`
       : "");
     const nodes = groupNodes.map((node, index) => rect(index, node.side === "left" ? c1 : c2, node, nodeColor(node.side, node.id), this._nodeEntity(node))).join("")
       + deviceNodes.map((device, index) => rect(groupNodes.length + index, device.side === "left" ? c0 : c3, device,
         nodeColor(device.side, device.group), device.kind === "evcs" ? state.chargers?.[device.id] : undefined)).join("");
     // Group names and values: pills above the group bars
+    const withDevices = new Set([...devices.left, ...devices.right].map((device) => `${device.side}:${device.group}`));
     const pills = groupNodes.map((node) => {
-      if (!(node.value > 0)) return "";
+      if (!(node.value > 0) && !withDevices.has(`${node.side}:${node.id}`)) return "";
       const label = this._name(node.id).toUpperCase();
       const value = this._quantity(node.value);
       const pillWidth = Math.ceil(this._textWidth(label, "600 12px") + 0.03 * 12 * label.length + this._textWidth(value, "500 12px")) + 26;
@@ -1051,16 +1090,15 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const top = node.y - pill + 2;
       const color = nodeColor(node.side, node.id);
       const entity = this._nodeEntity(node);
-      return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}><title>${escapeHtml(t.history)}</title>
+      return `<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}${node.value > 0 ? "" : ' opacity="0.6"'}><title>${escapeHtml(t.history)}</title>
         <rect x="${x}" y="${top}" width="${pillWidth}" height="22" rx="11" fill="${color}"/>
         <text x="${x + pillWidth / 2}" y="${top + 15}" text-anchor="middle" fill="${textOn(color)}"><tspan class="pill-name">${escapeHtml(label)}</tspan><tspan class="pill-value" dx="6">${escapeHtml(value)}</tspan></text></g>`;
     }).join("");
-    // Device names, values and shares in the outer columns
+    // Device names, values and shares in the outer columns, each beside its bar
     const deviceLabels = ["left", "right"].map((side) => {
       const list = devices[side];
-      const placed = spreadLabels(list.map((device) => device.y + device.height / 2), labelLine, 6, height - 6);
-      return list.map((device, index) => {
-        const top = placed[index] - labelLine / 2;
+      return list.map((device) => {
+        const top = device.center - labelLine / 2;
         const color = nodeColor(side, device.group);
         const x = side === "left" ? 9 : width - 9;
         const anchor = side === "left" ? "start" : "end";
@@ -1131,7 +1169,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (state.devices) {
       const name = deviceNames([...(state.components || []), ...Object.values(state.devices).flat(), { id: "rest", kind: "rest" }], t.kinds);
       const deviceRows = ["left", "right"].flatMap((side) => (side === "left" ? layout.left : layout.right).flatMap((node) => {
-        const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]]);
+        const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]], 0.02, this._powerMode);
         return list.map((device) => `<tr><td>${swatch(side, node.id)}${escapeHtml(this._name(node.id))}</td>
           <td>${escapeHtml(name(device))}</td>
           <td class="num">${escapeHtml(this._quantity(device.value))}</td>
