@@ -58,7 +58,7 @@ const TEXTS = {
     ofSource: "of the source",
     history: "Show the history",
     devices: "Devices",
-    rename: "Your own name (up to 10 characters)",
+    rename: "Your own name (up to 15 characters)",
     renameSave: "Save",
     renameCancel: "Cancel",
     renameAdmin: "Only an administrator can rename devices.",
@@ -95,7 +95,7 @@ const TEXTS = {
     ofSource: "źródła",
     history: "Pokaż historię",
     devices: "Urządzenia",
-    rename: "Własna nazwa (do 10 znaków)",
+    rename: "Własna nazwa (do 15 znaków)",
     renameSave: "Zapisz",
     renameCancel: "Anuluj",
     renameAdmin: "Tylko administrator może zmieniać nazwy urządzeń.",
@@ -180,6 +180,8 @@ const POWER_CACHE_MAX_AGE_MS = 15 * 60 * 1000;
 // Without an answer from the integration by then, the sensors' states
 const POWER_FIRST_ANSWER_MS = 4000;
 const SHARED = { power: null, names: null };
+// The longest own name of a device (as the integration's flow_names/set)
+const NAME_MAX_LENGTH = 15;
 
 function readPowerCache() {
   if (SHARED.power) return SHARED.power;
@@ -516,7 +518,7 @@ const STYLE = `
   .tag:hover .tag-sign, .tag:focus-visible .tag-sign { fill: var(--sc-line, var(--primary-text-color)); }
   .tag-editor { position: absolute; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; max-width: 260px;
     background: var(--card-background-color, #fff); border: 1px solid var(--sc-line, var(--divider-color)); border-radius: 10px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); }
-  .tag-editor input { font: inherit; font-size: 14px; width: 11ch; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--divider-color, #ccc);
+  .tag-editor input { font: inherit; font-size: 14px; width: 16ch; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--divider-color, #ccc);
     background: var(--card-background-color, #fff); color: var(--primary-text-color); }
   .tag-editor button { font: inherit; font-size: 14px; width: 28px; height: 28px; border-radius: 14px; border: 1px solid var(--divider-color, #ccc);
     background: none; color: var(--primary-text-color); cursor: pointer; }
@@ -1214,7 +1216,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
           <text class="tag-sign" x="${signX + 8}" y="${top + 27}" text-anchor="middle">+</text></g>`;
         return `${tag}<g class="label"${entity ? ` data-entity="${escapeHtml(entity)}"` : ""}>
           <rect x="${accentX}" y="${top + 4}" width="4" height="${labelLine - 10}" rx="2" fill="${color}"/>
-          <text class="device-name" x="${x}" y="${top + 17}" text-anchor="${anchor}">${escapeHtml(name(device))}</text>
+          <text class="device-name" x="${x}" y="${top + 17}" text-anchor="${anchor}">${escapeHtml(this._fit(name(device), "600 13px", labelWidth - 30))}</text>
           <text x="${x}" y="${top + 36}" text-anchor="${anchor}"><tspan class="device-value">${escapeHtml(this._quantity(device.value))}</tspan><tspan class="label-share" dx="6">${escapeHtml(this._percent(device.share))}</tspan></text>
         </g>`;
       }).join("");
@@ -1251,6 +1253,14 @@ class SolarCubeEnergySankeyCard extends CardBase {
         <text class="label-share" x="${x}" y="${top + 64}" text-anchor="${anchor}">${escapeHtml(this._percent(node.share))}</text>
       </g>`;
     }).join("");
+  }
+
+  /* `text` cut with "…" to fit `max` px in `font`. */
+  _fit(text, font, max) {
+    if (this._textWidth(text, font) <= max) return text;
+    let cut = text;
+    while (cut.length > 1 && this._textWidth(`${cut}…`, font) > max) cut = cut.slice(0, -1);
+    return `${cut.trimEnd()}…`;
   }
 
   /* The width of `text` in the card's font [px]. */
@@ -1335,7 +1345,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
     editor.style.top = `${Math.max(0, at.top - box.top - 4)}px`;
     if (side === "left") editor.style.left = `${at.right - box.left + 4}px`;
     else editor.style.right = `${box.right - at.left + 4}px`;
-    editor.innerHTML = `<input type="text" maxlength="10" value="${escapeHtml(current)}" placeholder="${escapeHtml(tag.dataset.tagDefault)}" aria-label="${escapeHtml(t.rename)}">
+    editor.innerHTML = `<input type="text" maxlength="${NAME_MAX_LENGTH}" value="${escapeHtml(current)}" placeholder="${escapeHtml(tag.dataset.tagDefault)}" aria-label="${escapeHtml(t.rename)}">
       <button type="submit" class="ok" title="${escapeHtml(t.renameSave)}" aria-label="${escapeHtml(t.renameSave)}">✓</button>
       <button type="button" class="cancel" title="${escapeHtml(t.renameCancel)}" aria-label="${escapeHtml(t.renameCancel)}">✕</button>
       <div class="tag-error" hidden></div>`;
@@ -1357,7 +1367,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       event.preventDefault();
       const error = editor.querySelector(".tag-error");
       try {
-        const result = await this._hass.callWS({ type: "solar_cube/flow_names/set", key, name: input.value.slice(0, 10) });
+        const result = await this._hass.callWS({ type: "solar_cube/flow_names/set", key, name: input.value.slice(0, NAME_MAX_LENGTH) });
         SHARED.names = result?.names || {};
         if (SHARED.power?.result) writePowerCache({ ...SHARED.power.result, names: SHARED.names });
         this._renderPending = true;

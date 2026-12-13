@@ -35,7 +35,7 @@ ROLES_MAX_AGE_S = 6 * 3600
 ROLES_RETRY_S = 600
 # The names users give the panel's devices
 FLOW_NAMES_STORAGE_VERSION = 1
-FLOW_NAME_MAX_LENGTH = 10
+FLOW_NAME_MAX_LENGTH = 15
 # A device's id (ess0, meter1, ...) or rest:<side>:<node>
 FLOW_NAME_KEY = r"^[A-Za-z0-9_:.-]{1,64}$"
 
@@ -211,7 +211,7 @@ async def ws_flow_energy(
 async def ws_flow_names_set(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Give a device of the panel a name of the user's own (at most 10 characters)."""
+    """Give a device of the panel a name of the user's own (at most 15 characters)."""
 
     name = " ".join(msg["name"].split())
     if len(name) > FLOW_NAME_MAX_LENGTH:

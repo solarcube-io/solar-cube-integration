@@ -290,14 +290,19 @@ class TestWebsocket:
         assert hass_storage["solar_cube.flow_names.default"]["data"] == {"names": {"ess0": "Garaż"}}
         await client.send_json({"id": 3, "type": "solar_cube/flow_names/set", "key": "rest:right:home", "name": "Dom reszta"})
         assert (await client.receive_json())["success"]
-        # At most 10 characters; a key of the panel's own form only
-        await client.send_json({"id": 4, "type": "solar_cube/flow_names/set", "key": "ess1", "name": "Za długa nazwa"})
+        # At most 15 characters; a key of the panel's own form only
+        await client.send_json({"id": 4, "type": "solar_cube/flow_names/set", "key": "ess1", "name": "Hala produkcji"})
+        assert (await client.receive_json())["success"]
+        await client.send_json({"id": 5, "type": "solar_cube/flow_names/set", "key": "ess1", "name": "Za długa nazwa urządzenia"})
         assert (await client.receive_json())["error"]["code"] == "invalid_format"
-        await client.send_json({"id": 5, "type": "solar_cube/flow_names/set", "key": "<b>", "name": "x"})
+        await client.send_json({"id": 6, "type": "solar_cube/flow_names/set", "key": "<b>", "name": "x"})
         assert (await client.receive_json())["error"]["code"] == "invalid_format"
         # Empty: back to the panel's own name
-        await client.send_json({"id": 6, "type": "solar_cube/flow_names/set", "key": "ess0", "name": ""})
-        assert (await client.receive_json())["result"]["names"] == {"rest:right:home": "Dom reszta"}
+        await client.send_json({"id": 7, "type": "solar_cube/flow_names/set", "key": "ess0", "name": ""})
+        assert (await client.receive_json())["result"]["names"] == {
+            "rest:right:home": "Dom reszta",
+            "ess1": "Hala produkcji",
+        }
 
     async def test_names_only_for_admins(
         self, hass, hass_ws_client, api, hass_read_only_access_token
