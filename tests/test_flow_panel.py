@@ -90,3 +90,11 @@ def test_the_device_table_has_a_header_for_sources_and_sinks() -> None:
     ):
         assert text in sankey
     assert 'class="sinks-head"' in sankey
+
+
+def test_the_power_view_loads_in_one_step() -> None:
+    sankey = SANKEY.read_text(encoding="utf-8")
+    # hass comes before the card is on the page: the first question goes out on it
+    assert "if (this._connected && this._powerMode) this._poll();" in sankey
+    # No narrow chart without the devices before the card has a width
+    assert 'state.status !== "ready" || unsized' in sankey

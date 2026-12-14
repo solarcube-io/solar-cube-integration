@@ -614,7 +614,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   connectedCallback() {
-    if (this._hass) this._connect();
+    if (this._hass) {
+      // Home Assistant sets hass before the card is on the page; the power
+      // view's first question could not go out then, it goes now
+      if (this._connected && this._powerMode) this._poll();
+      else this._connect();
+    }
     if (!this._onVisible && typeof document !== "undefined") {
       this._onVisible = () => this._poll();
       document.addEventListener("visibilitychange", this._onVisible);
@@ -1063,10 +1068,15 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const title = embedded ? "" : this._config.title ?? t.title;
     let body;
     const state = this._state || { status: "loading" };
+    // A chart drawn before the card has a width (just put on the page, or
+    // hidden) would be the narrow one without the devices: until then, loading
+    // (the resize observer draws it once the card has one)
+    const unsized = Boolean(this._resize) && state.status === "ready" && this._view !== "table"
+      && !(this.clientWidth || this.getBoundingClientRect().width);
     if (state.status === "missing") body = `<div class="message">${escapeHtml(this._powerMode ? t.missingPower : t.missing)}</div>`;
     else if (state.status === "error") body = `<div class="message">${escapeHtml(t.error)}</div>`;
     else if (state.status === "nodata") body = `<div class="message">${escapeHtml(t.noData)}</div>`;
-    else if (state.status !== "ready") body = `<div class="message">${escapeHtml(t.loading)}</div>`;
+    else if (state.status !== "ready" || unsized) body = `<div class="message">${escapeHtml(t.loading)}</div>`;
     else body = this._view === "table" ? this._table(state) : this._chart(state);
     const toggle = state.status === "ready"
       ? `<button class="toggle" data-toggle="1">${escapeHtml(this._view === "table" ? t.chart : t.table)}</button>`
