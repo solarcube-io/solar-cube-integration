@@ -64,3 +64,29 @@ def test_the_dashboard_uses_the_card() -> None:
 
 def test_the_panel_is_optional() -> None:
     assert C.CONF_DASHBOARD_FLOW in C.OPTIONAL_DASHBOARD_OPTIONS
+
+
+def test_the_panel_names_the_house_and_counts_down() -> None:
+    card = CARD.read_text(encoding="utf-8")
+    sankey = SANKEY.read_text(encoding="utf-8")
+    # The house as named in Home Assistant, in the Flow panel only
+    assert "home_name: true" in card
+    assert "this._config?.home_name === true" in sankey
+    assert "location_name" in sankey
+    # The power Sankey tells the panel when it asks next; the panel's ring counts down
+    assert 'const POWER_REFRESH_EVENT = "solar-cube-power-refresh";' in sankey
+    assert 'const FLOW_REFRESH_EVENT = "solar-cube-power-refresh";' in card
+    assert 'class="countdown"' in card
+
+
+def test_the_device_table_has_a_header_for_sources_and_sinks() -> None:
+    sankey = SANKEY.read_text(encoding="utf-8")
+    for text in (
+        'sources: "Źródła"',
+        'sinks: "Odbiory"',
+        'shareSink: "Część odbiorów"',
+        'sources: "Sources"',
+        'sinks: "Sinks"',
+    ):
+        assert text in sankey
+    assert 'class="sinks-head"' in sankey

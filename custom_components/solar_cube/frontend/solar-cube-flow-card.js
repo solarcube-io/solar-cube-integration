@@ -5,7 +5,8 @@
  * devices behind each source and sink), in the tiles and colours of the EV and
  * HVAC panels. A Power / Energy toggle beside the
  * title: Power (the default) shows the power flowing now, with a slider back
- * over the last 24 hours (-24 h, -12 h, -6 h, -3 h, -1 h, now); Energy shows the
+ * over the last 24 hours (-24 h, -12 h, -6 h, -3 h, -1 h, now) and, at now, a
+ * ring beside the time counting down to the next refresh; Energy shows the
  * energy of a chosen period, with a period selector (day, week, month, year;
  * previous, next, today and a date picker).
  *
@@ -66,6 +67,11 @@ const SLIDER_SNAP = 6;
 // While the slider moves, the moment is asked for once it rests this long
 const SLIDER_DEBOUNCE_MS = 250;
 const SANKEY_TAG = "solar-cube-energy-sankey-card";
+// Sent by the power Sankey after each answer: {next: when it asks again, period}
+const FLOW_REFRESH_EVENT = "solar-cube-power-refresh";
+// The countdown ring's radius in its 24 x 24 box, and so its length
+const RING_RADIUS = 9.5;
+const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
 /* A calendar date {year, month (0-11), day}, normalised (day 0 = the last day of
  * the month before, month 12 = January of the year after, ...). */
@@ -209,6 +215,13 @@ const FLOW_STYLE = `
   .track { width: 100%; max-width: 560px; min-width: 240px; }
   /* The moment, as the title */
   .when { font-weight: 600; letter-spacing: 0.02em; font-size: 20px; color: var(--primary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* At now: a ring left of the time, emptying until the next refresh */
+  .now { display: flex; align-items: center; gap: 10px; }
+  .countdown { width: 20px; height: 20px; flex: none; transform: rotate(-90deg); }
+  .countdown circle { fill: none; stroke-width: 3; }
+  .countdown .ring-track { stroke: var(--sc-border); }
+  .countdown .ring { stroke: var(--sc-line); stroke-dasharray: ${RING_LENGTH.toFixed(2)}; animation-name: sc-countdown; animation-timing-function: linear; animation-fill-mode: forwards; }
+  @keyframes sc-countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -${RING_LENGTH.toFixed(2)}; } }
   .track input { width: 100%; margin: 0; accent-color: var(--sc-line); cursor: pointer; }
   .ticks { display: flex; justify-content: space-between; padding: 0 8px; margin-top: 2px; }
   .ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap; font-size: 11px; color: var(--secondary-text-color); }
@@ -406,7 +419,14 @@ class SolarCubeFlowCard extends FlowCardBase {
       for (const mode of this._mode === "energy" ? MODES : ["power"]) {
         if (this._sankeys[mode]) continue;
         const sankey = document.createElement(SANKEY_TAG);
-        sankey.setConfig({ embedded: true, mode, devices: true, height: this._config?.height || SANKEY_HEIGHT });
+        sankey.setConfig({ embedded: true, mode, devices: true, home_name: true, height: this._config?.height || SANKEY_HEIGHT });
+        if (mode === "power") {
+          sankey.addEventListener(FLOW_REFRESH_EVENT, (event) => {
+            this._refresh = event.detail;
+            // The time beside the ring with each refresh
+            this._showMoment();
+          });
+        }
         this.shadowRoot.querySelector(`.flow .${mode}`).appendChild(sankey);
         this._sankeys[mode] = sankey;
       }
@@ -436,7 +456,10 @@ class SolarCubeFlowCard extends FlowCardBase {
           </div>
         </div>
         <div class="end">
-        <div class="when" aria-live="polite"${energy ? " hidden" : ""}></div>
+        <div class="now"${energy ? " hidden" : ""}>
+          <svg class="countdown" viewBox="0 0 24 24" aria-hidden="true" hidden></svg>
+          <div class="when" aria-live="polite"></div>
+        </div>
         <div class="controls"${energy ? "" : " hidden"}>
           <div class="units" role="group" aria-label="${flowEscape(t.period)}">${units}</div>
           <div class="nav">
@@ -510,6 +533,28 @@ class SolarCubeFlowCard extends FlowCardBase {
     when.textContent = sameDay ? time : `${t.yesterday} ${time}`;
     const spoken = minutes ? `${when.textContent}, ${t.ago(Math.floor(minutes / 60), minutes % 60)}` : `${t.now}, ${time}`;
     if (input) input.setAttribute("aria-valuetext", spoken);
+    this._showCountdown();
+  }
+
+  /* The ring left of the time: at now in the Power view, from the last answer
+   * to the next question. Drawn again only for a new answer (or after being
+   * hidden), so the countdown runs on by itself in between. */
+  _showCountdown() {
+    const ring = this.shadowRoot?.querySelector(".countdown");
+    if (!ring) return;
+    const refresh = this._refresh;
+    const shown = this._mode === "power" && !sliderMinutes(this._slider ?? 0) && Boolean(refresh?.next);
+    // An SVG element has no hidden property, only the attribute
+    ring.toggleAttribute("hidden", !shown);
+    if (!shown) {
+      delete ring.dataset.next;
+      return;
+    }
+    if (ring.dataset.next === String(refresh.next)) return;
+    ring.dataset.next = String(refresh.next);
+    const elapsed = Math.min(Math.max(refresh.period - (refresh.next - Date.now()), 0), refresh.period);
+    ring.innerHTML = `<circle class="ring-track" cx="12" cy="12" r="${RING_RADIUS}"/>
+      <circle class="ring" cx="12" cy="12" r="${RING_RADIUS}" style="animation-duration:${refresh.period}ms;animation-delay:-${Math.round(elapsed)}ms"/>`;
   }
 
   /* Moving the slider: the words at once, the moment once it rests; let go near

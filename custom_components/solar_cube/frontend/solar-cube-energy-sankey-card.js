@@ -62,7 +62,9 @@ const TEXTS = {
     renameSave: "Save",
     renameCancel: "Cancel",
     renameAdmin: "Only an administrator can rename devices.",
-    group: "Flow",
+    sources: "Sources",
+    sinks: "Sinks",
+    shareSink: "Of the sink",
     device: "Device",
     ofGroup: "of",
     kinds: {
@@ -99,7 +101,9 @@ const TEXTS = {
     renameSave: "Zapisz",
     renameCancel: "Anuluj",
     renameAdmin: "Tylko administrator może zmieniać nazwy urządzeń.",
-    group: "Przepływ",
+    sources: "Źródła",
+    sinks: "Odbiory",
+    shareSink: "Część odbiorów",
     device: "Urządzenie",
     ofGroup: "z",
     kinds: {
@@ -171,6 +175,10 @@ const DEVICE_GROUPS = {
 };
 // The power view asks the integration this often while it is shown
 const POWER_POLL_MS = 10 * 1000;
+// The widest a group name may be in its label (a long house name is cut) [px]
+const PILL_NAME_MAX_PX = 150;
+// The event the power view sends after each answer: when it asks next
+const POWER_REFRESH_EVENT = "solar-cube-power-refresh";
 // Narrower than this, the devices are only in the table
 const DEVICES_MIN_WIDTH = 640;
 // The last power answer and the devices' names, kept for the next time the
@@ -516,6 +524,7 @@ const STYLE = `
   .device-soc[data-entity]:hover, .pill-soc[data-entity]:hover, .label-soc[data-entity]:hover { text-decoration: underline; }
   td .muted { color: var(--secondary-text-color); }
   table.devices { margin-top: 16px; }
+  tbody.sinks-head th { padding-top: 18px; }
   .tag { cursor: pointer; }
   .tag-hit { fill: transparent; }
   .tag:hover .tag-hit, .tag:focus-visible .tag-hit { fill: var(--sc-face-3, rgba(127, 127, 127, 0.15)); }
@@ -619,7 +628,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
   disconnectedCallback() {
     this._stopWatching();
     window.clearTimeout(this._firstAnswerTimer);
-    window.clearInterval(this._pollTimer);
+    window.clearTimeout(this._pollTimer);
     this._pollTimer = undefined;
     if (this._onVisible) document.removeEventListener("visibilitychange", this._onVisible);
     this._onVisible = undefined;
@@ -717,9 +726,6 @@ class SolarCubeEnergySankeyCard extends CardBase {
             this._updatePower();
           }
         }, POWER_FIRST_ANSWER_MS);
-        this._pollTimer = window.setInterval(() => {
-          if (!this._at) this._poll();
-        }, POWER_POLL_MS);
         this._poll();
       }
       return;
@@ -809,9 +815,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
     return { ids, chargers, chargerIds, evInHome: evLimit?.attributes?.chargers_in_grid_meter !== false };
   }
 
-  /* Power mode: the integration's flow command every 10 s while the card is
-   * shown and active; without the command (an older integration) the sensors'
-   * states, as they change. */
+  /* Power mode: the integration's flow command 10 s after each answer while the
+   * card is shown and active, at now; without the command (an older integration)
+   * the sensors' states, as they change. */
   async _poll() {
     if (!this._powerMode || this._liveUnsupported || !this._hass) return;
     if (this._active === false || !this.isConnected) return;
@@ -819,6 +825,9 @@ class SolarCubeEnergySankeyCard extends CardBase {
     // Only the answer to the latest question counts (the slider asks often)
     this._pollRequest = (this._pollRequest || 0) + 1;
     const request = this._pollRequest;
+    // An answer that never comes (a dropped connection) does not stop the refresh
+    window.clearTimeout(this._pollTimer);
+    this._pollTimer = this._at ? undefined : window.setTimeout(() => this._poll(), 3 * POWER_POLL_MS);
     const message = { type: "solar_cube/flow_power" };
     if (this._at) message.time = this._at.toISOString();
     try {
@@ -829,19 +838,28 @@ class SolarCubeEnergySankeyCard extends CardBase {
       if (!message.time) writePowerCache(result);
       else if (result?.names) SHARED.names = result.names;
       this._applyPower(result);
+      this._schedulePoll(true);
     } catch (err) {
       if (request !== this._pollRequest) return;
       this._liveFailed = true;
-      if (err?.code === "unknown_command") {
-        this._liveUnsupported = true;
-        window.clearInterval(this._pollTimer);
-        this._pollTimer = undefined;
-      }
+      if (err?.code === "unknown_command") this._liveUnsupported = true;
       // Without the command, or while it fails: the sensors' states
       this._live = false;
       this._signature = undefined;
       this._updatePower();
+      this._schedulePoll(false);
     }
+  }
+
+  /* The next question 10 s from now, at now only (a past moment stays as it
+   * is); the embedding card is told when, to count down to it (after a failed
+   * one it is not: the sensors' states show meanwhile). */
+  _schedulePoll(answered) {
+    window.clearTimeout(this._pollTimer);
+    this._pollTimer = undefined;
+    const next = !this._at && !this._liveUnsupported && this.isConnected ? Date.now() + POWER_POLL_MS : null;
+    if (next) this._pollTimer = window.setTimeout(() => this._poll(), POWER_POLL_MS);
+    this.dispatchEvent(new CustomEvent(POWER_REFRESH_EVENT, { detail: { next: answered ? next : null, period: POWER_POLL_MS } }));
   }
 
   _applyPower(result) {
@@ -995,6 +1013,12 @@ class SolarCubeEnergySankeyCard extends CardBase {
   }
 
   _name(id) {
+    // home_name: the house as named in Home Assistant (Settings > System >
+    // General), not "Home"
+    if (id === "home" && this._config?.home_name === true) {
+      const own = String(this._hass?.config?.location_name || "").trim();
+      if (own) return own;
+    }
     return this._t[id];
   }
 
@@ -1224,7 +1248,8 @@ class SolarCubeEnergySankeyCard extends CardBase {
     const withDevices = new Set([...devices.left, ...devices.right].map((device) => `${device.side}:${device.group}`));
     const pills = groupNodes.map((node) => {
       if (!(node.value > 0) && !withDevices.has(`${node.side}:${node.id}`)) return "";
-      const label = this._name(node.id).toUpperCase();
+      // A long house name is cut, the value beside it stays whole
+      const label = this._fit(this._name(node.id).toUpperCase(), "600 12px", PILL_NAME_MAX_PX);
       const soc = this._nodeSoc(node, state);
       const value = this._quantity(node.value);
       // The batteries' average state of charge beside their power, its own history
@@ -1283,7 +1308,7 @@ class SolarCubeEnergySankeyCard extends CardBase {
       const center = placed[index];
       const x = side === "left" ? 0 : width;
       const anchor = side === "left" ? "start" : "end";
-      const name = this._name(node.id).toUpperCase();
+      const name = this._fit(this._name(node.id).toUpperCase(), "600 13px", PILL_NAME_MAX_PX);
       const pillWidth = Math.ceil(this._textWidth(name, "600 13px") + 0.03 * 13 * name.length) + 18;
       const pillX = side === "left" ? 0 : width - pillWidth;
       const color = nodeColor(side, node.id);
@@ -1335,18 +1360,25 @@ class SolarCubeEnergySankeyCard extends CardBase {
     if (state.devices) {
       const panelName = deviceNames([...(state.components || []), ...Object.values(state.devices).flat(), { id: "rest", kind: "rest" }], t.kinds);
       const name = (device) => (SHARED.names || {})[SolarCubeEnergySankeyCard._nameKey(device)] || panelName(device);
-      const deviceRows = ["left", "right"].flatMap((side) => (side === "left" ? layout.left : layout.right).flatMap((node) => {
+      const sideRows = (side) => (side === "left" ? layout.left : layout.right).flatMap((node) => {
         const list = composeDevices(node.value, state.devices[DEVICE_GROUPS[side][node.id]], 0.02, this._powerMode)
           .map((device) => ({ ...device, side, group: node.id }));
         return list.map((device) => `<tr><td>${swatch(side, node.id)}${escapeHtml(this._name(node.id))}</td>
           <td>${escapeHtml(name(device))}${this._powerMode && Number.isFinite(device.soc) ? ` <span class="muted">· ${escapeHtml(this._soc(device.soc))}</span>` : ""}</td>
           <td class="num">${escapeHtml(this._quantity(device.value))}</td>
           <td class="num">${escapeHtml(this._percent(node.value > 0 ? device.value / node.value : 0))}</td></tr>`);
-      })).join("");
-      if (deviceRows) {
-        devices = `<table class="devices"><thead><tr><th>${escapeHtml(t.group)}</th><th>${escapeHtml(t.device)}</th>
-          <th class="num">${escapeHtml(this._powerMode ? t.power : t.energy)}</th><th class="num">${escapeHtml(t.share)}</th></tr></thead>
-          <tbody>${deviceRows}</tbody></table>`;
+      }).join("");
+      // The sources' devices, then the sinks' under a header of their own; one
+      // table, so the columns of both line up
+      const header = (first, last) => `<tr><th scope="col">${escapeHtml(first)}</th><th scope="col">${escapeHtml(t.device)}</th>
+          <th scope="col" class="num">${escapeHtml(this._powerMode ? t.power : t.energy)}</th><th scope="col" class="num">${escapeHtml(last)}</th></tr>`;
+      const sections = [["left", t.sources, t.share], ["right", t.sinks, t.shareSink]]
+        .map(([side, first, last]) => ({ rows: sideRows(side), head: header(first, last) }))
+        .filter((section) => section.rows);
+      if (sections.length) {
+        devices = `<table class="devices">${sections.map((section, index) => (index === 0
+          ? `<thead>${section.head}</thead><tbody>${section.rows}</tbody>`
+          : `<tbody class="sinks-head">${section.head}</tbody><tbody>${section.rows}</tbody>`)).join("")}</table>`;
       }
     }
     return `<table><thead><tr><th>${escapeHtml(t.from)}</th><th>${escapeHtml(t.to)}</th>
