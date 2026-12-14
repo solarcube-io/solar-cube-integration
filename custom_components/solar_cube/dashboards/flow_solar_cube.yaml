@@ -1,0 +1,10 @@
+# Solar Cube Flow: the energy flow of a chosen period (day, week, month, year)
+# with its own period selector, in the style of the EV and HVAC panels. The card
+# translates itself, so this dashboard is the same in every language.
+views:
+  - title: Solar Cube Flow
+    path: flow
+    icon: mdi:chart-sankey
+    type: panel
+    cards:
+      - type: custom:solar-cube-flow-card

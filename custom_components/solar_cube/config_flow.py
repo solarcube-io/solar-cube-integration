@@ -12,6 +12,7 @@ from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
     CONF_DASHBOARD_EV,
+    CONF_DASHBOARD_FLOW,
     CONF_DASHBOARD_HVAC,
     CONF_DATA_BUCKET,
     CONF_EV_CHARGE_ENERGY_KWH,
@@ -193,6 +194,7 @@ class SolarCubeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # Optional panels: off unless ticked, each on its own.
                 vol.Optional(CONF_DASHBOARD_EV, default=False): bool,
                 vol.Optional(CONF_DASHBOARD_HVAC, default=False): bool,
+                vol.Optional(CONF_DASHBOARD_FLOW, default=False): bool,
             }
         )
 
@@ -306,6 +308,7 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                         ),
                         CONF_DASHBOARD_EV: user_input.get(CONF_DASHBOARD_EV, False),
                         CONF_DASHBOARD_HVAC: user_input.get(CONF_DASHBOARD_HVAC, False),
+                        CONF_DASHBOARD_FLOW: user_input.get(CONF_DASHBOARD_FLOW, False),
                         CONF_EV_PHASE_LIMIT_A: user_input.get(
                             CONF_EV_PHASE_LIMIT_A, DEFAULT_EV_PHASE_LIMIT_A
                         ),
@@ -399,6 +402,9 @@ class SolarCubeOptionsFlowHandler(config_entries.OptionsFlow):
                 ): bool,
                 vol.Required(
                     CONF_DASHBOARD_HVAC, default=current.get(CONF_DASHBOARD_HVAC, False)
+                ): bool,
+                vol.Required(
+                    CONF_DASHBOARD_FLOW, default=current.get(CONF_DASHBOARD_FLOW, False)
                 ): bool,
                 vol.Required(
                     CONF_EV_PHASE_LIMIT_A,

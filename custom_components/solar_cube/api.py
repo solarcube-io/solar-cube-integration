@@ -6,12 +6,14 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import influxdb_client
 import urllib3
 from influxdb_client.rest import ApiException
+
+from .flow import CLASSIFY_FIELD_REGEX, FLOW_ENERGY_FIELD_REGEX, FLOW_POWER_FIELD_REGEX
 
 from homeassistant.util import dt as dt_util
 
@@ -77,6 +79,12 @@ EV_CHARGER_CHANNELS: tuple[str, ...] = (
 EV_CONTROLLER_CHANNELS: tuple[str, ...] = ("AdviceLevel", "ChargePowerTarget")
 EV_CHARGER_PREFIX = "evcs"
 EV_CONTROLLER_PREFIX = "ctrlSolarCubeEvCharging"
+def _flux_time(value: datetime) -> str:
+    """An RFC 3339 time literal for Flux, in UTC to the second."""
+
+    return dt_util.as_utc(value).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 _EV_FIELD_REGEX = (
     rf"^({EV_CHARGER_PREFIX}[0-9]+\/({'|'.join(EV_CHARGER_CHANNELS)})"
     rf"|{EV_CONTROLLER_PREFIX}[0-9]+\/({'|'.join(EV_CONTROLLER_CHANNELS)}))$"
@@ -593,6 +601,77 @@ class SolarCubeApi:
             for record in table.records
         }
         return parse_hvac_fields(values, known)
+
+    async def _async_field_values(
+        self, bucket: str, regex: str, context: str, range_clause: str, selector: str
+    ) -> dict[str, Any]:
+        """{field: value} of the fields matching ``regex``, one per field."""
+
+        flux = (
+            f"from(bucket: {self._bucket_literal(bucket)}) "
+            f"|> {range_clause} "
+            '|> filter(fn: (r) => r["_measurement"] == "data") '
+            f'|> filter(fn: (r) => r["_field"] =~ /{regex}/) '
+            f"|> {selector}()"
+        )
+        result = await self._async_query(flux, context)
+        return {
+            record.get_field(): record.get_value()
+            for table in result
+            for record in table.records
+        }
+
+    async def async_get_flow_power(
+        self, bucket: str, at: datetime | None = None
+    ) -> dict[str, Any]:
+        """The power of every component and the site's sums (flow panel): the
+        latest, or the last values before ``at``."""
+
+        range_clause = (
+            f"range(start: {_flux_time(at - timedelta(minutes=2))}, stop: {_flux_time(at)})"
+            if at is not None
+            else "range(start: -2m)"
+        )
+        return await self._async_field_values(
+            bucket, FLOW_POWER_FIELD_REGEX, "flow_power", range_clause, "last"
+        )
+
+    async def async_get_flow_counters(
+        self, bucket: str, start: datetime, stop: datetime
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The components' energy counters at the start and end of a period:
+        their first and last values in it (first and last are cheap in InfluxDB)."""
+
+        range_clause = f"range(start: {_flux_time(start)}, stop: {_flux_time(stop)})"
+        first, last = await asyncio.gather(
+            self._async_field_values(bucket, FLOW_ENERGY_FIELD_REGEX, "flow_counters", range_clause, "first"),
+            self._async_field_values(bucket, FLOW_ENERGY_FIELD_REGEX, "flow_counters", range_clause, "last"),
+        )
+        return first, last
+
+    async def async_get_meter_series(
+        self, bucket: str, range_start: str = "-7d", every: str = "15m"
+    ) -> dict[str, list[float | None]]:
+        """Aligned means of the meters' and PV inverters' power and of the sums
+        they make up, for telling the meters' roles apart (flow.classify_meters)."""
+
+        flux = (
+            f"from(bucket: {self._bucket_literal(bucket)}) "
+            f"|> range(start: {range_start}) "
+            '|> filter(fn: (r) => r["_measurement"] == "data") '
+            f'|> filter(fn: (r) => r["_field"] =~ /{CLASSIFY_FIELD_REGEX}/) '
+            f"|> aggregateWindow(every: {every}, fn: mean, createEmpty: false)"
+        )
+        result = await self._async_query(flux, "meter_series")
+        by_time: dict[Any, dict[str, float]] = {}
+        for table in result:
+            for record in table.records:
+                value = record.get_value()
+                if isinstance(value, (int, float)):
+                    by_time.setdefault(record.get_time(), {})[record.get_field()] = float(value)
+        times = sorted(by_time)
+        fields = sorted({field for row in by_time.values() for field in row})
+        return {field: [by_time[t].get(field) for t in times] for field in fields}
 
     async def async_get_charging_sessions(
         self,

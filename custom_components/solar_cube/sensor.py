@@ -33,6 +33,7 @@ from .ev import (
     smart_charging,
     wh_to_kwh,
 )
+from .flow import component_names
 from .hvac import (
     FAN_SPEEDS,
     MODES,
@@ -82,6 +83,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    PERCENTAGE,
     UnitOfElectricCurrent,
     UnitOfEnergy,
     UnitOfPower,
@@ -343,6 +345,11 @@ async def async_setup_entry(
         ),
     )
 
+    # The Flow panel's devices: a power sensor each (the chargers have theirs)
+    flow_coordinator = data.get("flow_coordinator")
+    if flow_coordinator is not None:
+        async_add_flow_entities(entry, flow_coordinator, async_add_entities, prefix)
+
     # Heat pumps and air conditioners: only for the units the live data has, and
     # per unit only the values it reports.
     async_add_hvac_entities(
@@ -355,6 +362,107 @@ async def async_setup_entry(
         ),
         lambda: (SolarCubeGridPhaseLimitSensor(hvac_coordinator, entry),),
     )
+
+
+@callback
+def async_add_flow_entities(
+    entry: ConfigEntry,
+    coordinator: Any,
+    async_add_entities: AddEntitiesCallback,
+    prefix: str,
+) -> None:
+    """A power sensor for each device of the Flow panel once the data has it,
+    named as the panel names it; chargers are left out, they have their own."""
+
+    added: set[str] = set()
+
+    @callback
+    def _add_new() -> None:
+        components = [
+            component
+            for component in (coordinator.data or {}).get("components") or ()
+            if component["kind"] != "evcs"
+        ]
+        names = component_names(components)
+        new = [component for component in components if component["id"] not in added]
+        if not new:
+            return
+        added.update(component["id"] for component in new)
+        entities: list[SensorEntity] = []
+        for component in new:
+            name = names[component["id"]]
+            entities.append(SolarCubeFlowDeviceSensor(coordinator, entry, prefix, component, name))
+            if component["kind"] == "ess":
+                # A battery's state of charge opens its own history in the panel
+                entities.append(
+                    SolarCubeFlowDeviceSensor(coordinator, entry, prefix, component, name, "soc")
+                )
+        async_add_entities(entities)
+
+    _add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+
+
+class SolarCubeFlowDeviceSensor(CoordinatorEntity[Any], SensorEntity):
+    """The power of one device of the Flow panel [W] (a battery + discharging, a
+    grid meter + buying), or with ``quantity`` "soc" a battery's state of charge
+    [%]. Its history is what a click on the device, or on its SoC, shows."""
+
+    _attr_should_poll = False
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _unrecorded_attributes = frozenset(
+        {
+            "solar_cube_flow_device",
+            "solar_cube_flow_kind",
+            "solar_cube_flow_role",
+            "solar_cube_flow_quantity",
+        }
+    )
+
+    def __init__(
+        self,
+        coordinator: Any,
+        entry: ConfigEntry,
+        prefix: str,
+        component: dict[str, Any],
+        name: str,
+        quantity: str = "power",
+    ) -> None:
+        super().__init__(coordinator)
+        self._component = component
+        self._quantity = quantity
+        if quantity == "soc":
+            self._attr_unique_id = f"{prefix}_flow_{component['id']}_soc"
+            self._attr_name = f"{entry.title} Flow {name} SoC"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_device_class = SensorDeviceClass.BATTERY
+        else:
+            self._attr_unique_id = f"{prefix}_flow_{component['id']}_power"
+            self._attr_name = f"{entry.title} Flow {name} Power"
+            self._attr_native_unit_of_measurement = UnitOfPower.WATT
+            self._attr_device_class = SensorDeviceClass.POWER
+        self._attr_device_info = _device_info(entry)
+
+    @property
+    def native_value(self) -> float | None:
+        values = (self.coordinator.data or {}).get("socs" if self._quantity == "soc" else "powers") or {}
+        value = values.get(self._component["id"])
+        return None if value is None else round(value, 1)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attributes = {
+            "solar_cube_flow_device": self._component["id"],
+            "solar_cube_flow_kind": self._component["kind"],
+            "solar_cube_flow_quantity": self._quantity,
+        }
+        if self._component.get("role"):
+            attributes["solar_cube_flow_role"] = self._component["role"]
+        return attributes
 
 
 class SolarCubeEntity(CoordinatorEntity[Any], SensorEntity):

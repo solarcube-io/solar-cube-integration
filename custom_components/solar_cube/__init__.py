@@ -21,6 +21,7 @@ from .config_flow import (
 from .const import (
     CONF_AGENTS_BUCKET,
     CONF_CONFIGURE_ENERGY_DASHBOARD,
+    CONF_DASHBOARD_FLOW,
     CONF_DATA_BUCKET,
     CONF_IMPORT_DASHBOARDS,
     CONF_LANGUAGE,
@@ -62,6 +63,12 @@ from .coordinator import (
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
     ev_counter_guard_storage_key,
+)
+from .flow_ws import (
+    SolarCubeFlowCoordinator,
+    async_prewarm_flow,
+    async_register_flow_commands,
+    flow_names_storage_key,
 )
 from .sensor_definitions import SENSOR_DEFINITIONS
 from .site_setup import async_ensure_helper_integrations
@@ -333,9 +340,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # And the heat pumps and air conditioners.
     await hvac_coordinator.async_refresh()
     await _async_register_frontend(hass)
+    async_register_flow_commands(hass)
 
     domain_data = _domain_data(hass)
     domain_data[DATA_ENTRIES][entry.entry_id] = {
+        "entry_id": entry.entry_id,
         "api": api,
         "data_coordinator": data_coordinator,
         "forecast_coordinator": forecast_coordinator,
@@ -349,6 +358,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+    if config.get(CONF_DASHBOARD_FLOW):
+        # The devices' power sensors behind the Flow panel's names
+        state = domain_data[DATA_ENTRIES][entry.entry_id]
+        state["flow_coordinator"] = SolarCubeFlowCoordinator(hass, state)
+        # The Flow panel's first answer should not wait for the meters' roles
+        entry.async_create_background_task(
+            hass, async_prewarm_flow(hass, entry.entry_id), name=f"{DOMAIN}_flow_prewarm"
+        )
 
     installer_selected = bool(
         config.get(CONF_RUN_FRONTEND_INSTALLER, DEFAULT_RUN_FRONTEND_INSTALLER)
@@ -791,7 +808,8 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove the counter guard's saved state together with the entry."""
+    """Remove the counter guards' saved state and the Flow panel's device names
+    together with the entry."""
 
     await Store(
         hass, COUNTER_GUARD_STORAGE_VERSION, counter_guard_storage_key(entry.entry_id)
@@ -799,6 +817,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await Store(
         hass, COUNTER_GUARD_STORAGE_VERSION, ev_counter_guard_storage_key(entry.entry_id)
     ).async_remove()
+    await Store(hass, 1, flow_names_storage_key(entry.entry_id)).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

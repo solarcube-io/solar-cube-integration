@@ -9,7 +9,7 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
 - [Flexible-load advice](#flexible-load-advice) for EV charging, heating and hot water, ready for automations.
-- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards, including the optional [EV and HVAC panels](#optional-panels).
+- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards, including the optional [EV, HVAC and Flow panels](#optional-panels).
 - An energy flow card (`custom:solar-cube-energy-sankey-card`) on the main panel: where the energy of the selected period came from and where it went, EV charging included.
 
 ## Compatibility
@@ -102,7 +102,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.1 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.0`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.1`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
@@ -143,15 +143,22 @@ automation:
 
 ## Optional panels
 
-Two dashboards are off by default and can be ticked in the setup form or later in the integration's options. Unticking one removes the dashboard again, if the integration created it. Both are display only: nothing is written to the chargers or heating devices.
+Three dashboards are off by default and can be ticked in the setup form or later in the integration's options. Unticking one removes the dashboard again, if the integration created it. All three are display only: nothing is written to the chargers, heating devices or anything else.
 
 - **Solar Cube EV** (`dashboard_ev`): the grid connection with its phases, the Solar Cube EMS with hems_agent's EV charging advice and plan, the house load, and up to three chargers (power, current, status, charging start and estimated end). Each OpenEMS charger becomes a device with its own entities as soon as it appears. Related options:
   - `ev_chargers_in_grid_meter`: whether the grid meter measures the chargers (automatic from the site profile, yes or no). Where it does not, the panel and the energy flow card add the chargers to the grid connection.
   - `ev_phase_limit_a`: the grid current per phase in A (0 = from the grid connection power in the profile).
   - `ev_charge_energy_kwh`: the energy of one charge of the car (0 = from the Solar Cube plan).
 - **Solar Cube HVAC** (`dashboard_hvac`): the same top row with the heating and hot water advice, then one card per heating device OpenEMS has: heat pumps and air conditioners, hot water cylinders and fuel boilers, found by their channels. `hvac_heat_pump_type` and `hvac_heating_system` label them when the channels and the profile do not say.
+- **Solar Cube Flow** (`dashboard_flow`, titled "Streams"): the site's flows as a Sankey, made for sites with more than one device on a side. A Power / Energy toggle sits beside the title.
+  - **Power** (the default): the power flowing now, asked from InfluxDB every 10 s while the view is open (the sensors' 30-s polling and the recorder are left alone). A ring beside the time counts down to the next refresh. Every device of the site is shown, also at 0 W. A slider goes back over the last 24 hours (-24 h to -0 h) to the readings of a past moment, its time beside it.
+  - **Energy**: the energy of a chosen day, week, month or year, with a period selector (previous, next, today and a date picker). Periods follow the time zone and first weekday of the user's profile; a period that includes now moves on by itself at its end.
+  - **Devices**: on both sides a second column shows the devices behind each source and sink: batteries, DC PV inputs, PV inverters, PV and grid meters, EV chargers and sub-meters of the house, with what they do not cover as "other". Batteries, PV inputs, inverters and chargers are told apart by their OpenEMS ids; a meter's role (grid, PV, sub-meter) by which of OpenEMS's sums its power adds up to over the last week.
+  - **Names**: the house is called by the name set in Home Assistant (Settings → System → General). A "+" beside each device gives it a name of your own (up to 15 characters, administrators only), kept by the integration for every browser.
+  - **History**: every name and node opens the history of its entity: the site's sensors for the groups, and for each device a power sensor the integration adds while the panel is on (`sensor.<name>_flow_<device>_power`, + discharging for a battery, + buying for a grid meter; history from the moment it is added); chargers keep their own. In the power view each battery also shows its state of charge and the battery groups the site's average (`_sum/EssSoc`); each opens its own history (`sensor.<name>_flow_<battery>_soc`, the site's SoC sensor).
+  - **Table**: the flows, then the devices of the sources and, under a header of their own, the devices of the sinks.
 
-The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`) and the energy flow card are served by the integration itself, so they need no download.
+The panels' cards (`solar-cube-ev-card`, `solar-cube-hvac-card`, `solar-cube-flow-card`) and the energy flow card are served by the integration itself, so they need no download.
 
 ## Installing without HACS
 
