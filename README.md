@@ -1,6 +1,8 @@
 # Solar Cube Home Assistant Integration
 
-Custom HACS-friendly integration that connects Home Assistant to your Solar Cube HEMS by reading metrics and forecasts from InfluxDB 2.x.
+Custom integration that connects Home Assistant to your Solar Cube HEMS by reading metrics and forecasts from InfluxDB 2.x.
+
+**Current release: v0.5.2.** Available in the HACS default store as **Solar Cube HEMS**; the changes of each version are in the [releases](https://github.com/solarcube-io/solar-cube-integration/releases).
 
 ## Features
 - Config-flow based setup for InfluxDB URL, token, organization, and bucket names.
@@ -9,12 +11,15 @@ Custom HACS-friendly integration that connects Home Assistant to your Solar Cube
 - Attribute-rich sensors that expose hourly energy forecasts and optimal charge/discharge actions pulled directly from InfluxDB.
 - Hourly/daily/weekly/monthly period meters that survive restarts and inverter counter resets.
 - [Flexible-load advice](#flexible-load-advice) for EV charging, heating and hot water, ready for automations.
-- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards, including the optional [EV, HVAC and Flow panels](#optional-panels).
+- Bundled Lovelace dashboards (under `custom_components/solar_cube/dashboards/`) that can be auto-imported during setup as editable Storage dashboards: the main panel, history and forecasts, in English or Polish, plus the optional [EV, HVAC and Flow panels](#optional-panels).
+- The [Energy dashboard](#energy-dashboard) of Home Assistant set up from the Solar Cube sensors: grid with buy and sell prices, battery and solar.
 - An energy flow card (`custom:solar-cube-energy-sankey-card`) on the main panel: where the energy of the selected period came from and where it went, EV charging included.
 
 ## Compatibility
-- Requires Home Assistant Core 2026.1.3 or newer, with frontend 20260107.2 or
-  newer. The test suite runs against exactly that core version.
+- Requires Home Assistant Core 2026.1.3 or newer, with the frontend it ships
+  (20260107.2) or newer. The test suite runs against exactly that core version.
+- Home Assistant's entity naming of 2026.4 and later (device and area names in
+  the entity ids) is supported: see the [note on entity ids](#entity-ids).
 
 ## Read-only by design
 
@@ -65,6 +70,12 @@ Install via HACS (recommended — now included in the official HACS store):
    - Organization (default: `solarcube`)
    - Buckets (defaults: `db` for live data, `agents` for forecasts/actions)
 
+   and choose the options (all can be changed later in the integration's options):
+   - **Import dashboards** (on) and **Dashboard language** (English or Polish);
+   - **Automatically download the required dashboard cards** (on, see *Automatic frontend resources* below);
+   - **Configure Home Assistant Energy dashboard** (on, see [Energy dashboard](#energy-dashboard));
+   - the [optional panels](#optional-panels) EV, HVAC and Flow (off).
+
 5. Local Calendar and weather: with **Import dashboards** on, the integration adds the local calendar `solar_cube` (the bundled MeteoAlarm automation writes its warnings there, one event per alert) and the Met.no weather for the home location (`weather.forecast_home`, used by the main dashboard) where they are missing. Without the dashboard import, add them yourself:
 
 	- Go to *Settings → Devices & Services → Add Integration* and select **Local Calendar**.
@@ -74,6 +85,12 @@ Install via HACS (recommended — now included in the official HACS store):
 7. Dashboard custom cards are downloaded automatically so the dashboards work out of the box — see the note below.
 
 > **Note on dashboard import:** Home Assistant does not expose an API for adding Storage dashboards to an already-running `lovelace` component, so newly created dashboards appear in the sidebar only after the restart the integration prompts for. The import runs once; if any part of it fails it is retried on the next restart.
+>
+> When a release ships newer dashboards, a dashboard you have not edited is updated by itself. An edited one is left alone and Home Assistant shows a "dashboards outdated" repair; the option **Restore the built-in dashboards (replaces your own changes)** brings back the shipped versions.
+
+<a name="entity-ids"></a>
+
+> **Note on entity ids:** Home Assistant names the entities, and you can rename them. Since Home Assistant 2026.4 a new entity gets the device's name in front of its id (since 2026.7 also the area's, depending on your settings), so on a new install most Solar Cube sensors are called `sensor.solar_cube_…`. The imported dashboards and the Energy dashboard find the Solar Cube sensors by their unique ids and are written with the ids the sensors have on your site; a dashboard you have not edited follows when an id changes. The ids in this README are the ones of a site installed before 2026.4, e.g. `sensor.grid_buy_active_energy_total`, which a newer site has as `sensor.solar_cube_grid_buy_active_energy_total`.
 
 ---
 
@@ -102,7 +119,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.1 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.1`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.2`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
@@ -112,6 +129,21 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
 The monetary sensors follow the currency configured in Home Assistant (Settings → System → General), falling back to `PLN` when none is set.
 
 Sensor units must be valid ISO 4217 codes — Home Assistant rejects anything else for `device_class: monetary`.
+
+## Energy dashboard
+
+With **Configure Home Assistant Energy dashboard** on (the default), the integration sets up Home Assistant's Energy dashboard from the Solar Cube sensors:
+
+| Source | Energy | Price / power |
+| --- | --- | --- |
+| Grid | bought `sensor.grid_buy_active_energy_total`, sold `sensor.grid_sell_active_energy_total` | `sensor.solar_cube_buy_energy_price`, `sensor.solar_cube_sell_energy_price`; power `sensor.solar_cube_grid_active_power` |
+| Battery | discharged `sensor.ess_discharged_energy`, charged `sensor.ess_charged_energy` | power `sensor.solar_cube_ess_active_power` |
+| Solar | `sensor.pv_active_energy_total` | power `sensor.solar_cube_pv_active_power` |
+
+- The sources replace the Energy dashboard's energy sources; devices you track under individual devices stay, and a backup of the previous settings is kept next to them in `.storage`.
+- They are written once the sensors are registered, with the ids the sensors have on your site (see the [note on entity ids](#entity-ids)). If one is missing, the integration logs which and tries again on the next start. Home Assistant shows the new sources after a restart.
+- A source that names a Solar Cube sensor by an id that does not exist is pointed at that sensor at start-up; sources you set up yourself are not changed.
+- The cost and compensation sensors of the grid (`…_cost`, `…_compensation`) belong to Home Assistant's energy integration. The main panel's "Value of sold and bought energy" card finds them through the entity registry, also when Home Assistant named them `…_cost_2`. Costs are counted from the moment those sensors work: Home Assistant does not price the past.
 
 ## Flexible-load advice
 
@@ -173,12 +205,16 @@ and install steps, including the Docker and Docker-in-Docker cases.
 
 ## Development
 
+The test plugin pins Home Assistant 2026.1.3, the minimum this integration supports; use Python 3.13 in a virtual environment:
+
 ```bash
-pip install -r requirements-test.txt
+python3.13 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-test.txt ruff
 pytest                      # unit tests
 ruff check .                # lint
 python scripts/validate_assets.py   # translations + dashboards parse and match
 ```
 
-## Branching
-All development branches have been consolidated into `main`. If you previously tracked other branches, switch to `main` to ensure you have the latest dashboards, config flow options, and dependency handling.
+## Releases
+
+Development happens on `main` through pull requests. A release raises the version in `manifest.json`, `pyproject.toml`, [docs/INSTALL_FROM_ARCHIVE.md](docs/INSTALL_FROM_ARCHIVE.md) and this README, is tagged `vX.Y.Z` and is published on GitHub with its release notes; HACS then offers it as an update.

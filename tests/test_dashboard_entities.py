@@ -1,16 +1,19 @@
-"""The shipped dashboards must reference entities that actually exist.
+"""The shipped dashboards must point at entities that actually exist.
 
-Entity ids are part of this integration's contract with its own dashboards: the
-appliance imports them automatically and its users cannot repoint a broken card.
-A change that looks purely cosmetic -- adopting ``has_entity_name``, renaming a
-sensor -- silently changes generated ids on fresh installs, so the contract is
-checked against a real setup rather than by eye.
+The dashboards and the Energy dashboard template name the Solar Cube sensors by
+placeholder ids (the ids Home Assistant gave them before 2026.4), which the
+integration resolves through the entity registry by unique id when it writes
+them (entity_ids). The appliance imports them automatically and its users cannot
+repoint a broken card, so the contract is checked against a real setup:
 
-Two sources of entities are legitimate:
+* every id a template names has a mapping (or is another integration's), and
+* the resolved dashboards point only at entities a fresh install has, under
+  every naming rule Home Assistant applies. The suite runs on the oldest core we
+  support, so the rules of 2026.4 and later are emulated (``naming`` fixture).
 
-* sensors this integration creates, and
-* cost sensors ``homeassistant.components.energy`` derives from the Energy
-  dashboard template this integration ships.
+Besides our sensors, two kinds of entities are legitimate: the cost sensors
+``homeassistant.components.energy`` derives from the Energy dashboard template,
+and the helpers other integrations provide (FOREIGN).
 """
 from __future__ import annotations
 
@@ -23,9 +26,16 @@ import pytest
 import yaml
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.solar_cube import _site_entity_ids, _with_site_entity_ids
 from custom_components.solar_cube import const as C
+from custom_components.solar_cube.entity_ids import (
+    ENERGY_COST_SENSORS,
+    dashboard_entity_ids,
+)
+from custom_components.solar_cube.sensor import dashboard_entity_keys
 
 from homeassistant.const import CONF_NAME, CONF_TOKEN, CONF_URL
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers import entity_registry as er
 
 DASHBOARDS = (
@@ -34,7 +44,19 @@ DASHBOARDS = (
     / "solar_cube"
     / "dashboards"
 )
-DASHBOARD_FILES = sorted(DASHBOARDS.glob("*_solar_cube_*.yaml"))
+DASHBOARD_FILES = sorted(DASHBOARDS.glob("*_solar_cube*.yaml"))
+TEMPLATE_FILES = [*sorted(DASHBOARDS.glob("*.yaml")), DASHBOARDS / "energy.json"]
+
+# Ids of other integrations' entities, and services, the templates name: the
+# Met.no weather (resolved separately), the local calendar and MeteoAlarm.
+FOREIGN = {
+    "weather.forecast_home",
+    "calendar.solar_cube",
+    "binary_sensor.meteoalarm",
+    "calendar.get_events",
+    "calendar.create_event",
+}
+ENTITY_ID = re.compile(r"(?<![\w.])(?:sensor|binary_sensor|weather|calendar)\.[a-z0-9_]+")
 
 ENTRY_DATA = {
     CONF_NAME: "Solar Cube",
@@ -49,9 +71,43 @@ ENTRY_DATA = {
 }
 
 
+def prefixed_by(*parts: str):
+    """Home Assistant 2026.4+'s object id of an entity that does not suggest
+    one: the area's name (2026.7+, when the device has an area) and the device's
+    name in front of the entity's name, whatever its ``has_entity_name``, a name
+    already starting with the device's stripped first
+    (EntityRegistry._async_generate_entity_id)."""
+
+    def object_id(entity, device):
+        name = entity.suggested_object_id
+        if device is None or not name:
+            return name
+        device_name = device.name_by_user or device.name
+        if name.casefold().startswith(device_name.casefold()):
+            name = name[len(device_name) :].lstrip(" -:")
+        return " ".join((*parts, device_name, name))
+
+    return object_id
+
+
+@pytest.fixture(params=["legacy", "device", "area"])
+def naming(request):
+    """Home Assistant's naming rule for new entities: the test core's (before
+    2026.4), 2026.4's (the device's name first) and 2026.7's with the device in
+    an area, the latter two emulated on the test core."""
+    if request.param == "legacy":
+        yield request.param
+        return
+    parts = ("Garage",) if request.param == "area" else ()
+    with patch.object(
+        entity_platform, "async_calculate_suggested_object_id", prefixed_by(*parts)
+    ):
+        yield request.param
+
+
 @pytest.fixture
-async def created_entity_ids(hass) -> set[str]:
-    """Entity ids a fresh install actually produces."""
+async def fresh_install(hass, naming) -> MockConfigEntry:
+    """A fresh install, set up under the naming rule."""
     with patch("custom_components.solar_cube.SolarCubeApi", autospec=True) as api_cls:
         api = api_cls.return_value
         api.async_query_last_batch = AsyncMock(return_value={})
@@ -72,16 +128,25 @@ async def created_entity_ids(hass) -> set[str]:
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
+    return entry
 
+
+def created(hass, entry) -> set[str]:
+    """Entity ids the install has."""
     registry = er.async_get(hass)
     return {
         e.entity_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
 
 
-def referenced(path: Path) -> set[str]:
-    """Sensor entity ids a dashboard binds to."""
-    return set(re.findall(r"entity:\s*(sensor\.[a-z0-9_]+)", path.read_text("utf-8")))
+def referenced(config) -> set[str]:
+    """Entity ids a (resolved) template names."""
+    return set(ENTITY_ID.findall(json.dumps(config)))
+
+
+def load(path: Path):
+    text = path.read_text("utf-8")
+    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
 
 
 def energy_template() -> dict:
@@ -119,40 +184,58 @@ def energy_cost_entity_ids() -> set[str]:
     return derived
 
 
-def energy_template_entity_ids() -> set[str]:
-    """Every entity the Energy dashboard template points at."""
-    found: set[str] = set()
+@pytest.mark.parametrize("path", TEMPLATE_FILES, ids=lambda p: p.name)
+def test_every_id_a_template_names_has_a_mapping(path) -> None:
+    """A placeholder without a mapping would reach the site as it is."""
+    cost_sensors = {f"{source}_{suffix}" for source, suffix in ENERGY_COST_SENSORS}
+    known = set(dashboard_entity_keys()) | cost_sensors | FOREIGN
+    unknown = sorted(referenced(load(path)) - known)
+    assert not unknown, f"{path.name} names ids without a mapping: {unknown}"
 
-    def walk(node) -> None:
-        if isinstance(node, dict):
-            for value in node.values():
-                if isinstance(value, str) and value.startswith("sensor."):
-                    found.add(value)
-                else:
-                    walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
 
-    walk(energy_template())
-    return found
+@pytest.mark.parametrize("naming", ["legacy"], indirect=True)
+async def test_the_placeholders_are_the_ids_before_2026_4(hass, fresh_install) -> None:
+    """Under the test core's rule the sensors get exactly the placeholder ids,
+    and every placeholder belongs to a sensor the platform adds."""
+    keys = dashboard_entity_keys()
+    assert dashboard_entity_ids(hass, fresh_install) == {}
+    assert set(keys) <= created(hass, fresh_install)
+    registry = er.async_get(hass)
+    for placeholder, key in keys.items():
+        assert registry.async_get(placeholder).unique_id == f"{C.DOMAIN}_{key}"
 
 
 @pytest.mark.parametrize("path", DASHBOARD_FILES, ids=lambda p: p.name)
-async def test_every_referenced_entity_exists(path, created_entity_ids) -> None:
-    available = created_entity_ids | energy_cost_entity_ids()
-    missing = sorted(referenced(path) - available)
-    assert not missing, f"{path.name} references entities that will not exist: {missing}"
+async def test_the_resolved_dashboards_name_existing_entities(
+    hass, fresh_install, path
+) -> None:
+    mapping = _site_entity_ids(hass, fresh_install)
+    resolved = _with_site_entity_ids(load(path), mapping)
+    # The energy integration creates the cost sensors, named after the resolved
+    # sources, once the Energy dashboard names them.
+    cost_sensors = {mapping.get(cost, cost) for cost in energy_cost_entity_ids()}
+    available = created(hass, fresh_install) | cost_sensors | FOREIGN
+    missing = sorted(referenced(resolved) - available)
+    assert not missing, f"{path.name} points at entities that do not exist: {missing}"
 
 
-async def test_energy_template_entities_exist(created_entity_ids) -> None:
-    """Every sensor the Energy dashboard template configures must exist.
-
-    A typo here does not raise: Home Assistant stores the preference happily and
-    the corresponding graph is simply blank forever.
-    """
-    missing = sorted(energy_template_entity_ids() - created_entity_ids)
+async def test_the_resolved_energy_template_names_existing_sensors(
+    hass, fresh_install
+) -> None:
+    """A typo here does not raise: Home Assistant stores the preference happily
+    and the corresponding graph is simply blank forever."""
+    mapping = _site_entity_ids(hass, fresh_install)
+    resolved = _with_site_entity_ids(energy_template(), mapping)
+    missing = sorted(referenced(resolved) - created(hass, fresh_install))
     assert not missing, f"energy.json points at non-existent entities: {missing}"
+
+
+async def test_the_cost_sensors_resolved_on_the_site_are_the_templates() -> None:
+    """The integration looks the panel's cost sensors up by the template's priced
+    grid flows (entity_ids.ENERGY_COST_SENSORS); they must not drift apart."""
+    assert {
+        f"{source}_{suffix}" for source, suffix in ENERGY_COST_SENSORS
+    } == energy_cost_entity_ids()
 
 
 async def test_cost_sensors_the_panel_uses_stay_derivable() -> None:

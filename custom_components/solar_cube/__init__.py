@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,12 @@ from .coordinator import (
     SolarCubeOptimalActionsCoordinator,
     counter_guard_storage_key,
     ev_counter_guard_storage_key,
+)
+from .entity_ids import (
+    async_remove_stale_energy_cost_entities,
+    async_repair_energy_sources,
+    dashboard_entity_ids,
+    energy_cost_entity_ids,
 )
 from .flow_ws import (
     SolarCubeFlowCoordinator,
@@ -405,30 +412,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             CONF_REAPPLY_DASHBOARDS,
         )
 
-    if config.get(CONF_IMPORT_DASHBOARDS, DEFAULT_IMPORT_DASHBOARDS) or reapply:
+    # The platforms first: the dashboards and the Energy dashboard name the
+    # sensors by the ids they are registered under (entity_ids).
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    import_dashboards = bool(
+        config.get(CONF_IMPORT_DASHBOARDS, DEFAULT_IMPORT_DASHBOARDS) or reapply
+    )
+    if import_dashboards:
         restart_needed |= await _async_ensure_storage_dashboards(
             hass, entry, config, reapply=reapply
         )
         restart_needed |= await _async_ensure_automations(hass, update=reapply)
 
-        # The calendar the MeteoAlarm automation writes to and the weather the
-        # main dashboard shows; added once Home Assistant has started. Then the
-        # dashboards again: they name the weather entity as this site has it,
-        # which a Met.no weather added just now only now tells.
-        async def _async_add_helpers(hass: HomeAssistant) -> None:
-            await async_ensure_helper_integrations(hass)
-            await _async_ensure_storage_dashboards(hass, entry, config)
-
-        entry.async_on_unload(async_at_started(hass, _async_add_helpers))
-
-    # Optional: one-shot configure the built-in Energy dashboard.
+    # Optional: one-shot configure the built-in Energy dashboard. Only once the
+    # sensors it names are registered: the energy integration keys the cost
+    # sensor of an unregistered source on the source's entity id, and that one
+    # keeps <source>_cost once the source is registered (entity_ids). Until
+    # then the option stays on, so the next start tries again.
     if (
         config.get(CONF_CONFIGURE_ENERGY_DASHBOARD, DEFAULT_CONFIGURE_ENERGY_DASHBOARD)
         or reapply
     ):
-        restart_needed |= await _async_configure_energy_dashboard(hass)
+        entity_ids = dashboard_entity_ids(hass, entry)
+        if missing := await _async_unregistered_energy_sources(hass, entity_ids):
+            LOGGER.warning(
+                "Not configuring the Energy dashboard yet, these sensors are not "
+                "registered: %s; trying again on the next start",
+                ", ".join(missing),
+            )
+        else:
+            restart_needed |= await _async_configure_energy_dashboard(hass, entity_ids)
         _apply_one_shot_options(
-            hass, entry, {CONF_CONFIGURE_ENERGY_DASHBOARD: False}
+            hass, entry, {CONF_CONFIGURE_ENERGY_DASHBOARD: bool(missing)}
         )
 
     if reapply:
@@ -438,7 +454,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if restart_needed and not installer_selected:
         _report_restart_required(hass)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Once Home Assistant has started (at once if it has):
+    # - the calendar the MeteoAlarm automation writes to and the weather the
+    #   main dashboard shows;
+    # - the Energy dashboard's references to sensors that do not exist, and the
+    #   energy integration's cost sensors left behind by them (the energy
+    #   integration is loaded by then);
+    # - then the dashboards again: they name the weather entity and the cost
+    #   sensors as this site has them, which only now is known.
+    async def _async_after_start(hass: HomeAssistant) -> None:
+        if import_dashboards:
+            await async_ensure_helper_integrations(hass)
+        entity_ids = dashboard_entity_ids(hass, entry)
+        await async_repair_energy_sources(hass, entity_ids)
+        restart = async_remove_stale_energy_cost_entities(hass, entity_ids)
+        if import_dashboards:
+            await _async_ensure_storage_dashboards(hass, entry, config)
+        if restart:
+            _report_restart_required(hass)
+
+    entry.async_on_unload(async_at_started(hass, _async_after_start))
 
     return True
 
@@ -678,11 +713,15 @@ async def _async_ensure_automations(
     return changed
 
 
-async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
+async def _async_configure_energy_dashboard(
+    hass: HomeAssistant, entity_ids: dict[str, str] | None = None
+) -> bool:
     """Best-effort configure the built-in Energy dashboard (.storage/energy).
 
     Uses the bundled ``dashboards/energy.json`` template and merges it into the
-    existing Energy store, preserving unrelated fields.
+    existing Energy store, preserving unrelated fields. The template's sensor ids
+    are replaced by the site's (``entity_ids``, see
+    entity_ids.dashboard_entity_ids).
 
     The store is written with the template's version, because the sources are in
     the template's format: Home Assistant then migrates them to its own (2026.12
@@ -693,24 +732,8 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
 
     storage_dir = Path(hass.config.config_dir) / ".storage"
     storage_path = storage_dir / "energy"
-    template_path = PACKAGED_DASHBOARDS_DIR / "energy.json"
 
-    def _load_template() -> dict[str, Any] | None:
-        if not template_path.exists():
-            LOGGER.warning("Energy dashboard template missing: %s", template_path)
-            return None
-        try:
-            template = json.loads(template_path.read_text(encoding="utf-8"))
-        except OSError as err:
-            LOGGER.warning("Failed reading energy template %s: %s", template_path, err)
-            return None
-        except json.JSONDecodeError as err:
-            LOGGER.warning("Invalid JSON in energy template %s: %s", template_path, err)
-            return None
-
-        return template if isinstance(template.get("data"), dict) else None
-
-    template = await hass.async_add_executor_job(_load_template)
+    template = await _async_load_energy_template(hass)
     if not template or not template["data"]:
         return False
     template_data: dict[str, Any] = template["data"]
@@ -758,7 +781,9 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
         new_data = dict(current_data)
         # Replace energy_sources with the Solar Cube template.
         if isinstance(template_data.get("energy_sources"), list):
-            new_data["energy_sources"] = template_data["energy_sources"]
+            new_data["energy_sources"] = _with_site_entity_ids(
+                template_data["energy_sources"], entity_ids or {}
+            )
         # Ensure required top-level keys exist.
         if "device_consumption" not in new_data:
             new_data["device_consumption"] = template_data.get("device_consumption", [])
@@ -805,6 +830,58 @@ async def _async_configure_energy_dashboard(hass: HomeAssistant) -> bool:
     if changed:
         LOGGER.info("Configured Home Assistant Energy dashboard (%s)", storage_path)
     return changed
+
+
+async def _async_load_energy_template(hass: HomeAssistant) -> dict[str, Any] | None:
+    """The bundled ``dashboards/energy.json``, or None if it cannot be read."""
+
+    template_path = PACKAGED_DASHBOARDS_DIR / "energy.json"
+
+    def _load_template() -> dict[str, Any] | None:
+        if not template_path.exists():
+            LOGGER.warning("Energy dashboard template missing: %s", template_path)
+            return None
+        try:
+            template = json.loads(template_path.read_text(encoding="utf-8"))
+        except OSError as err:
+            LOGGER.warning("Failed reading energy template %s: %s", template_path, err)
+            return None
+        except json.JSONDecodeError as err:
+            LOGGER.warning("Invalid JSON in energy template %s: %s", template_path, err)
+            return None
+
+        return template if isinstance(template.get("data"), dict) else None
+
+    return await hass.async_add_executor_job(_load_template)
+
+
+def _entity_ids_in(value: Any) -> set[str]:
+    """Every sensor entity id in a (nested) Energy preferences value."""
+    if isinstance(value, str):
+        return {value} if value.startswith("sensor.") else set()
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return set().union(*(_entity_ids_in(item) for item in value))
+    return set()
+
+
+async def _async_unregistered_energy_sources(
+    hass: HomeAssistant, entity_ids: dict[str, str]
+) -> list[str]:
+    """The sensors the Energy dashboard template names that are not registered,
+    under their site ids (``entity_ids``, see entity_ids.dashboard_entity_ids)."""
+
+    template = await _async_load_energy_template(hass)
+    if not template:
+        return []
+    ent_reg = er.async_get(hass)
+    return sorted(
+        entity_id
+        for placeholder in _entity_ids_in(template["data"].get("energy_sources"))
+        if ent_reg.async_get(entity_id := entity_ids.get(placeholder, placeholder))
+        is None
+    )
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -862,27 +939,39 @@ def _config_fingerprint(config: Any) -> str:
 SHIPPED_WEATHER_ENTITY = "weather.forecast_home"
 
 
-def _site_entity_ids(hass: HomeAssistant) -> dict[str, str]:
-    """The site's own ids of the entities the shipped dashboards name differently."""
+def _site_entity_ids(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, str]:
+    """The site's own ids of the entities the shipped dashboards name differently:
+    the Solar Cube sensors as Home Assistant named them here (entity_ids), the
+    energy integration's cost sensors and Met.no's weather."""
+    mapping = dashboard_entity_ids(hass, entry)
+    mapping.update(energy_cost_entity_ids(hass, mapping))
     weather = er.async_get(hass).async_get_entity_id("weather", "met", "home")
     if weather and weather != SHIPPED_WEATHER_ENTITY:
-        return {SHIPPED_WEATHER_ENTITY: weather}
-    return {}
+        mapping[SHIPPED_WEATHER_ENTITY] = weather
+    return mapping
 
 
 def _with_site_entity_ids(value: Any, mapping: dict[str, str]) -> Any:
-    """A dashboard config with the shipped entity ids replaced by the site's."""
+    """A dashboard config with the shipped entity ids replaced by the site's.
+
+    Whole ids only: sensor.x_cost must not turn sensor.x_cost_2 into
+    sensor.x_cost_2_2.
+    """
     if not mapping:
         return value
-    if isinstance(value, str):
-        for shipped, site in mapping.items():
-            value = value.replace(shipped, site)
-        return value
-    if isinstance(value, list):
-        return [_with_site_entity_ids(item, mapping) for item in value]
-    if isinstance(value, dict):
-        return {key: _with_site_entity_ids(item, mapping) for key, item in value.items()}
-    return value
+    alternatives = "|".join(map(re.escape, sorted(mapping, key=len, reverse=True)))
+    pattern = re.compile(rf"(?<!\w)({alternatives})(?!\w)")
+
+    def replace(item: Any) -> Any:
+        if isinstance(item, str):
+            return pattern.sub(lambda match: mapping[match.group(1)], item)
+        if isinstance(item, list):
+            return [replace(element) for element in item]
+        if isinstance(item, dict):
+            return {key: replace(element) for key, element in item.items()}
+        return item
+
+    return replace(value)
 
 
 async def _async_ensure_storage_dashboards(
@@ -918,6 +1007,11 @@ async def _async_seed_storage_dashboards(
 
     ``reapply`` forces the last case to overwrite, which is what the
     "Re-apply shipped dashboards" option does.
+
+    "Shipped" is the packaged dashboard with its placeholder ids replaced by
+    this site's (_site_entity_ids), so a change of those ids, e.g. an entity the
+    user renamed, counts as a newer shipped version: an untouched copy follows
+    it, an edited one gets the Repairs issue.
 
     Known limitation: Home Assistant does not expose the ``DashboardsCollection``
     instance owned by the running ``lovelace`` component, so a second instance
@@ -964,7 +1058,7 @@ async def _async_seed_storage_dashboards(
         return False
 
     changed = False
-    site_entity_ids = _site_entity_ids(hass)
+    site_entity_ids = _site_entity_ids(hass, entry)
     # Any dashboard we could not import means the one-shot marker must NOT be
     # recorded, so the next restart tries again. Appliance users cannot
     # re-trigger the import themselves.
@@ -1257,22 +1351,18 @@ def _notify_restart_required_fallback(hass: HomeAssistant) -> None:
 
 
 DEFAULT_DASHBOARD_DEPENDENCIES: list[dict[str, str]] = [
-    {
-        "name": "Energy Period Selector Plus",
-        "repository": "flixlix/energy-period-selector-plus",
-    },
-    {"name": "Energy Flow Card Plus", "repository": "flixlix/energy-flow-card-plus"},
-    {
-        "name": "Energy Entity Row",
-        "repository": "zeronounours/lovelace-energy-entity-row",
-    },
+    {"name": "Mini Graph Card", "repository": "kalkih/mini-graph-card"},
     {"name": "Power Flow Card Plus", "repository": "flixlix/power-flow-card-plus"},
     {"name": "Horizon Card", "repository": "rejuvenate/lovelace-horizon-card"},
-    {"name": "ApexCharts Card", "repository": "RomRider/apexcharts-card"},
-    {"name": "Weather Chart Card", "repository": "mlamberts78/weather-chart-card"},
-    {"name": "History Explorer Card", "repository": "SpangleLabs/history-explorer-card"},
-    {"name": "Meteoalarm Card", "repository": "MrBartusek/MeteoalarmCard"},
     {"name": "Atomic Calendar Revive", "repository": "totaldebug/atomic-calendar-revive"},
+    {"name": "Weather Chart Card", "repository": "mlamberts78/weather-chart-card"},
+    {"name": "Energy Flow Card Plus", "repository": "flixlix/energy-flow-card-plus"},
+    {"name": "History Explorer Card", "repository": "SpangleLabs/history-explorer-card"},
+    {"name": "BHA Icons", "repository": "hulkhaugen/hass-bha-icons"},
+    {"name": "Meteoalarm Card", "repository": "MrBartusek/MeteoalarmCard"},
+    {"name": "Energy Period Selector Plus", "repository": "flixlix/energy-period-selector-plus"},
+    {"name": "Energy Entity Row", "repository": "zeronounours/lovelace-energy-entity-row"},
+    {"name": "ApexCharts Card", "repository": "RomRider/apexcharts-card"},
 ]
 
 

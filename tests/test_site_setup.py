@@ -64,9 +64,10 @@ async def test_the_dashboards_name_the_sites_weather_entity(hass) -> None:
 
     from homeassistant.helpers import entity_registry as er
 
-    assert _site_entity_ids(hass) == {}
+    entry = MockConfigEntry(domain="solar_cube", unique_id="solar_cube")
+    assert _site_entity_ids(hass, entry) == {}
     er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_dom")
-    mapping = _site_entity_ids(hass)
+    mapping = _site_entity_ids(hass, entry)
     assert mapping == {"weather.forecast_home": "weather.forecast_dom"}
 
     card = {"views": [{"cards": [{"type": "weather-forecast", "entity": "weather.forecast_home"}]}], "title": "x"}
@@ -79,5 +80,6 @@ async def test_a_weather_entity_named_as_shipped_needs_nothing(hass) -> None:
 
     from homeassistant.helpers import entity_registry as er
 
+    entry = MockConfigEntry(domain="solar_cube", unique_id="solar_cube")
     er.async_get(hass).async_get_or_create("weather", "met", "home", suggested_object_id="forecast_home")
-    assert _site_entity_ids(hass) == {}
+    assert _site_entity_ids(hass, entry) == {}
