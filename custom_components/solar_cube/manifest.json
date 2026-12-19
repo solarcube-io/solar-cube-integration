@@ -18,5 +18,5 @@
   "requirements": [
     "influxdb-client>=1.43.0"
   ],
-  "version": "0.5.1"
+  "version": "0.5.2"
 }

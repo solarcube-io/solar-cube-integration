@@ -104,7 +104,7 @@ Solar Cube ships as an appliance: its users have no filesystem access and no way
   | zeronounours/lovelace-energy-entity-row | v1.2.1 |
   | RomRider/apexcharts-card | v2.2.3 |
 
-- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.1`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
+- **Cache-busting:** the installer appends `?v=<manifest version>` (fallback: a timestamp) to each resource URL, e.g. `/local/solar_cube/apexcharts-card/apexcharts-card.js?v=0.5.2`. There is one resource per card file: a new install changes its `?v=` instead of adding another entry.
 - **Managing them yourself instead:** untick the option and add the cards through HACS → Frontend, or manually under Settings → Dashboards → Resources. Hard-refresh the browser afterwards.
 
 ---
