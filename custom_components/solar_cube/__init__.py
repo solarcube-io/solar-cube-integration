@@ -1351,22 +1351,18 @@ def _notify_restart_required_fallback(hass: HomeAssistant) -> None:
 
 
 DEFAULT_DASHBOARD_DEPENDENCIES: list[dict[str, str]] = [
-    {
-        "name": "Energy Period Selector Plus",
-        "repository": "flixlix/energy-period-selector-plus",
-    },
-    {"name": "Energy Flow Card Plus", "repository": "flixlix/energy-flow-card-plus"},
-    {
-        "name": "Energy Entity Row",
-        "repository": "zeronounours/lovelace-energy-entity-row",
-    },
+    {"name": "Mini Graph Card", "repository": "kalkih/mini-graph-card"},
     {"name": "Power Flow Card Plus", "repository": "flixlix/power-flow-card-plus"},
     {"name": "Horizon Card", "repository": "rejuvenate/lovelace-horizon-card"},
-    {"name": "ApexCharts Card", "repository": "RomRider/apexcharts-card"},
-    {"name": "Weather Chart Card", "repository": "mlamberts78/weather-chart-card"},
-    {"name": "History Explorer Card", "repository": "SpangleLabs/history-explorer-card"},
-    {"name": "Meteoalarm Card", "repository": "MrBartusek/MeteoalarmCard"},
     {"name": "Atomic Calendar Revive", "repository": "totaldebug/atomic-calendar-revive"},
+    {"name": "Weather Chart Card", "repository": "mlamberts78/weather-chart-card"},
+    {"name": "Energy Flow Card Plus", "repository": "flixlix/energy-flow-card-plus"},
+    {"name": "History Explorer Card", "repository": "SpangleLabs/history-explorer-card"},
+    {"name": "BHA Icons", "repository": "hulkhaugen/hass-bha-icons"},
+    {"name": "Meteoalarm Card", "repository": "MrBartusek/MeteoalarmCard"},
+    {"name": "Energy Period Selector Plus", "repository": "flixlix/energy-period-selector-plus"},
+    {"name": "Energy Entity Row", "repository": "zeronounours/lovelace-energy-entity-row"},
+    {"name": "ApexCharts Card", "repository": "RomRider/apexcharts-card"},
 ]
 
 
