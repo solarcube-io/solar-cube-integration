@@ -75,6 +75,8 @@ Install via HACS (recommended — now included in the official HACS store):
 
 > **Note on dashboard import:** Home Assistant does not expose an API for adding Storage dashboards to an already-running `lovelace` component, so newly created dashboards appear in the sidebar only after the restart the integration prompts for. The import runs once; if any part of it fails it is retried on the next restart.
 
+> **Note on entity ids:** Home Assistant names the entities (since 2026.4 with the device's name in front, and depending on your settings the area's), and you can rename them. The imported dashboards and the Energy dashboard find the Solar Cube sensors by their unique ids and are written with the ids the sensors have on your site; a dashboard you have not edited follows when an id changes. The ids in this README are those of a device named "Solar Cube" without an area.
+
 ---
 
 ### ⚠️ Automatic frontend resources (on by default)

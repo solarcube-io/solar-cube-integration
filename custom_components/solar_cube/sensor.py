@@ -1,7 +1,7 @@
 """Sensor platform for Solar Cube."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -73,7 +73,7 @@ from .load_advice import (
     slot_level,
     upcoming,
 )
-from .sensor_definitions import scale_value
+from .sensor_definitions import SENSOR_DEFINITIONS, scale_value
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -97,6 +97,7 @@ from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.typing import DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 # Attribute with the sensor's key, which cards find it by (see the EV card).
 ATTR_KEY = "solar_cube_key"
@@ -146,6 +147,64 @@ ENERGY_PERIOD_METERS: tuple[tuple[str, str, str], ...] = (
 )
 
 SAVINGS_SOURCE_KEY = "optimised_energy_total_savings"
+
+# Names of the sensors that carry the config entry's title in front.
+FORECAST_NAME = "Energy Forecast"
+OPTIMAL_ACTIONS_NAME = "Optimal Actions"
+
+
+def _series_points() -> Iterator[tuple[bool, str, str, int, str]]:
+    """(forecast or optimal action, key, name, hours, payload key) of each point
+    sensor, selected by horizon rather than by index."""
+
+    for hours in FORECAST_HORIZONS:
+        label = f"{hours}H"
+        for key_prefix, name, value_key in FORECAST_POINT_SENSORS:
+            yield True, f"{key_prefix}_{hours}h", f"{name} {label}", hours, value_key
+        for action_key in OPTIMAL_ACTION_KEYS:
+            yield (
+                False,
+                f"optimal_{action_key}_{hours}h",
+                f"Optimal {action_key.upper()} {label}",
+                hours,
+                action_key,
+            )
+
+
+def _period_meters() -> Iterator[tuple[str, str, str, str]]:
+    """(key, name, source key, period) of each period meter: the energies, then
+    the optimisation savings."""
+
+    for period in ("hourly", "daily"):
+        for key_suffix, name, source_key in ENERGY_PERIOD_METERS:
+            yield f"{period}_{key_suffix}", f"{period.capitalize()} {name}", source_key, period
+    for period in ("hourly", "daily", "weekly", "monthly"):
+        yield (
+            f"{period}_optimisation_savings",
+            f"{period.capitalize()} Optimisation Savings",
+            SAVINGS_SOURCE_KEY,
+            period,
+        )
+
+
+def dashboard_entity_keys() -> dict[str, str]:
+    """The key of each sensor the platform always adds, by its placeholder id.
+
+    The shipped dashboards and the Energy dashboard template name the sensors
+    by the ids Home Assistant gave them before 2026.4 under the default title
+    (sensor.hourly_pv_energy, sensor.solar_cube_grid_active_power). The ids on a
+    site follow Home Assistant's naming instead (device and area names in front,
+    the user's renames), so the placeholders are resolved through the entity
+    registry: a sensor's unique id is its key after the entry's prefix.
+    """
+
+    names = {d["key"]: f"{DEFAULT_NAME} {d['name']}" for d in SENSOR_DEFINITIONS}
+    names["forecast"] = f"{DEFAULT_NAME} {FORECAST_NAME}"
+    names["optimal_actions"] = f"{DEFAULT_NAME} {OPTIMAL_ACTIONS_NAME}"
+    names.update((key, name) for _, key, name, _, _ in _series_points())
+    names.update((key, name) for key, name, _ in KWH_TOTALS)
+    names.update((key, name) for key, name, _, _ in _period_meters())
+    return {f"sensor.{slugify(name)}": key for key, name in names.items()}
 
 
 def _round_float(value: Any) -> Any:
@@ -253,30 +312,17 @@ async def async_setup_entry(
     sensors.append(SolarCubeOptimalActionsSensor(optimal_coordinator, entry))
 
     # Derived forecast point sensors, selected by horizon rather than by index.
-    for hours in FORECAST_HORIZONS:
-        label = f"{hours}H"
-        for key_prefix, name, value_key in FORECAST_POINT_SENSORS:
-            sensors.append(
-                SolarCubeSeriesPointSensor(
-                    forecast_coordinator,
-                    entry,
-                    key=f"{key_prefix}_{hours}h",
-                    name=f"{name} {label}",
-                    hours=hours,
-                    value_key=value_key,
-                )
+    for is_forecast, key, name, hours, value_key in _series_points():
+        sensors.append(
+            SolarCubeSeriesPointSensor(
+                forecast_coordinator if is_forecast else optimal_coordinator,
+                entry,
+                key=key,
+                name=name,
+                hours=hours,
+                value_key=value_key,
             )
-        for action_key in OPTIMAL_ACTION_KEYS:
-            sensors.append(
-                SolarCubeSeriesPointSensor(
-                    optimal_coordinator,
-                    entry,
-                    key=f"optimal_{action_key}_{hours}h",
-                    name=f"Optimal {action_key.upper()} {label}",
-                    hours=hours,
-                    value_key=action_key,
-                )
-            )
+        )
 
     # Wh -> kWh lifetime totals (equivalent to the previous YAML template sensors).
     for key, name, source_key in KWH_TOTALS:
@@ -287,31 +333,17 @@ async def async_setup_entry(
         )
 
     # Period meters (replacement for utility_meter + alias templates).
-    for period in ("hourly", "daily"):
-        for key_suffix, name, source_key in ENERGY_PERIOD_METERS:
-            sensors.append(
-                SolarCubePeriodMeterSensor(
-                    data_coordinator,
-                    entry,
-                    key=f"{period}_{key_suffix}",
-                    name=f"{period.capitalize()} {name}",
-                    source_key=source_key,
-                    source_unit="Wh",
-                    unit=UnitOfEnergy.KILO_WATT_HOUR,
-                    period=period,
-                )
-            )
-
-    for period in ("hourly", "daily", "weekly", "monthly"):
+    for key, name, source_key, period in _period_meters():
+        savings = source_key == SAVINGS_SOURCE_KEY
         sensors.append(
             SolarCubePeriodMeterSensor(
                 data_coordinator,
                 entry,
-                key=f"{period}_optimisation_savings",
-                name=f"{period.capitalize()} Optimisation Savings",
-                source_key=SAVINGS_SOURCE_KEY,
-                source_unit="currency",
-                unit=hass_currency,
+                key=key,
+                name=name,
+                source_key=source_key,
+                source_unit="currency" if savings else "Wh",
+                unit=hass_currency if savings else UnitOfEnergy.KILO_WATT_HOUR,
                 period=period,
             )
         )
@@ -468,14 +500,11 @@ class SolarCubeFlowDeviceSensor(CoordinatorEntity[Any], SensorEntity):
 class SolarCubeEntity(CoordinatorEntity[Any], SensorEntity):
     """Common base: device grouping, stable unique_id, no polling.
 
-    ``has_entity_name`` is deliberately NOT set. It would prefix every entity
-    with the device name and therefore change generated entity_ids
-    (sensor.hourly_optimisation_savings -> sensor.solar_cube_hourly_...).
-    Existing installs keep their registry entries either way, but a fresh
-    install would then produce ids the shipped dashboards do not reference, and
-    appliance users cannot repoint cards themselves. Entity ids are part of this
-    integration's contract with its dashboards; the device grouping below works
-    independently of it.
+    The entity ids are Home Assistant's to give (device and area names in front
+    since 2026.4/2026.7) and the user's to change: the shipped dashboards and
+    the Energy dashboard find the sensors by unique id (entity_ids), so the
+    unique ids are what must stay stable. ``has_entity_name`` is not set, which
+    keeps the names users know.
     """
 
     _attr_should_poll = False
@@ -533,7 +562,7 @@ class SolarCubeForecastSensor(SolarCubeEntity):
         self, coordinator: SolarCubeForecastCoordinator, entry: ConfigEntry
     ) -> None:
         super().__init__(coordinator, entry, "forecast")
-        self._attr_name = f"{entry.title} Energy Forecast"
+        self._attr_name = f"{entry.title} {FORECAST_NAME}"
 
     @property
     def native_value(self) -> int | None:
@@ -558,7 +587,7 @@ class SolarCubeOptimalActionsSensor(SolarCubeEntity):
         entry: ConfigEntry,
     ) -> None:
         super().__init__(coordinator, entry, "optimal_actions")
-        self._attr_name = f"{entry.title} Optimal Actions"
+        self._attr_name = f"{entry.title} {OPTIMAL_ACTIONS_NAME}"
 
     @property
     def native_value(self) -> int | None:
