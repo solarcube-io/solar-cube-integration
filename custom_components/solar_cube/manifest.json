@@ -2,6 +2,7 @@
   "domain": "solar_cube",
   "name": "Solar Cube HEMS",
   "after_dependencies": [
+    "energy",
     "lovelace"
   ],
   "codeowners": ["@piraterr"],
