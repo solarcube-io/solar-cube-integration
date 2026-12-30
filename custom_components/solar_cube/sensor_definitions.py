@@ -20,6 +20,11 @@ Each definition describes one scalar value read from InfluxDB:
                  Assistant configured currency at entity-creation time, and
                  ``"currency/kWh"`` to that per kWh (e.g. PLN/kWh), the unit the
                  Energy dashboard needs for an energy price
+``lifetime_counter``
+                 a lifetime counter: the counter guard publishes it without its
+                 falls (implied by ``state_class`` ``total_increasing``)
+``signed_total`` a lifetime total whose falls are real (the savings): the
+                 counter guard keeps its state but publishes its falls
 """
 from __future__ import annotations
 
@@ -230,10 +235,13 @@ SENSOR_DEFINITIONS: list[dict[str, Any]] = [
         "field": "cs/prices/total_savings",
         "unit": "currency",
         "device_class": "monetary",
-        # Home Assistant allows only "total" for a monetary sensor; the
-        # counter guard still holds its falls.
+        # Home Assistant allows only "total" for a monetary sensor.
         "state_class": "total",
+        # A signed running total: a 15-min slot's savings is negative when the
+        # buy price is below the battery's weighted average cost. The counter
+        # guard keeps its state but lets its falls through (see counter_guard.py).
         "lifetime_counter": True,
+        "signed_total": True,
         "source": "agents",
         "range_start": "-1h",
     },
@@ -303,6 +311,12 @@ DIVISIONS: dict[str, float] = {
     for definition in SENSOR_DEFINITIONS
     if definition.get("division")
 }
+
+
+# The signed totals: their period meters count falls too.
+SIGNED_TOTAL_KEYS: frozenset[str] = frozenset(
+    definition["key"] for definition in SENSOR_DEFINITIONS if definition.get("signed_total")
+)
 
 
 def scale_value(key: str, value: Any) -> Any:

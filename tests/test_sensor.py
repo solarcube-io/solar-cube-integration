@@ -11,8 +11,10 @@ from freezegun import freeze_time
 from custom_components.solar_cube.sensor import (
     SolarCubeKwhTotalSensor,
     SolarCubePeriodMeterSensor,
+    _period_meters,
     _series_point_at,
 )
+from custom_components.solar_cube.sensor_definitions import SIGNED_TOTAL_KEYS
 
 from homeassistant.const import UnitOfEnergy
 from homeassistant.util import dt as dt_util
@@ -33,6 +35,7 @@ def make_meter(
     source_key: str = "pv_active_energy",
     unit: str | None = UnitOfEnergy.KILO_WATT_HOUR,
     source_unit: str = "Wh",
+    signed: bool = False,
 ) -> SolarCubePeriodMeterSensor:
     return SolarCubePeriodMeterSensor(
         coordinator,
@@ -43,6 +46,7 @@ def make_meter(
         source_unit=source_unit,
         unit=unit,
         period=period,
+        signed=signed,
     )
 
 
@@ -341,6 +345,76 @@ class TestPeriodMeter:
         from custom_components.solar_cube.const import DEFAULT_CURRENCY
 
         assert DEFAULT_CURRENCY == "PLN"
+
+    @staticmethod
+    def savings_meter(coordinator: StubCoordinator, *, signed: bool = True):
+        return make_meter(
+            coordinator,
+            source_key="savings",
+            source_unit="currency",
+            unit="PLN",
+            signed=signed,
+        )
+
+    @freeze_time("2026-03-01 12:00:00")
+    def test_a_signed_total_counts_its_falls_and_can_go_negative(self) -> None:
+        """A slot whose buy price is below the battery's weighted average cost
+        lowers the agent's savings total; the period savings are net of it."""
+        coordinator = StubCoordinator({"savings": 10.0})
+        meter = self.savings_meter(coordinator)
+        meter._recalculate()
+        published = []
+        for total in (12.0, 9.0, 7.5, 8.0):
+            coordinator.data = {"savings": total}
+            meter._recalculate()
+            published.append(meter.native_value)
+        assert published == [2.0, -1.0, -2.5, -2.0]
+        assert meter._carried == 0.0
+        assert meter._attr_state_class == "total"
+
+    @freeze_time("2026-03-01 12:00:00")
+    def test_the_same_falls_on_a_monotonic_meter_are_resets(self) -> None:
+        coordinator = StubCoordinator({"savings": 10.0})
+        meter = self.savings_meter(coordinator, signed=False)
+        meter._recalculate()
+        for total in (12.0, 9.0, 7.5, 8.0):
+            coordinator.data = {"savings": total}
+            meter._recalculate()
+        assert meter.native_value == 2.5  # 2 banked + 0.5 after the last "reset"
+
+    @freeze_time("2026-03-01 12:00:00")
+    async def test_a_signed_meter_keeps_what_an_older_version_carried(self) -> None:
+        """0.5.2 banked a fall of the savings total into carried and rebased; the
+        value must not jump at the upgrade."""
+        period_key = dt_util.now().replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).isoformat()
+        extra = MagicMock()
+        extra.as_dict.return_value = {
+            "period_key": period_key,
+            "baseline": 5.0,
+            "last_total": 8.0,
+            "carried": 3.0,
+        }
+        coordinator = StubCoordinator({"savings": 8.0})
+        meter = self.savings_meter(coordinator)
+        await self._restart(meter, extra=extra)
+        assert meter.native_value == 6.0  # 3 carried + (8 - 5)
+
+        coordinator.data = {"savings": 4.0}
+        meter._recalculate()
+        assert meter.native_value == 2.0
+
+    def test_only_the_savings_meters_are_signed(self) -> None:
+        signed = {
+            key for key, _, source_key, _ in _period_meters() if source_key in SIGNED_TOTAL_KEYS
+        }
+        assert signed == {
+            "hourly_optimisation_savings",
+            "daily_optimisation_savings",
+            "weekly_optimisation_savings",
+            "monthly_optimisation_savings",
+        }
 
     def test_currency_meters_are_monetary_without_wh_conversion(self) -> None:
         meter = make_meter(
