@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -44,7 +45,7 @@ from .const import (
 from .counter_guard import CounterGuard
 from .hvac_model import build_units
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
@@ -57,9 +58,10 @@ _LOGGER = logging.getLogger(__name__)
 
 LAST_UPDATE_KEY = "_last_update"
 
-# The state of the counter guard (see counter_guard.py), per config entry
+# The state of the counter guard (see counter_guard.py), per config entry, saved
+# at most this long after a change
 COUNTER_GUARD_STORAGE_VERSION = 1
-COUNTER_GUARD_SAVE_DELAY = 300  # s
+COUNTER_GUARD_SAVE_DELAY = 60  # s
 
 
 def counter_guard_storage_key(entry_id: str) -> str:
@@ -89,6 +91,53 @@ def ev_energy_total_wh(chargers: dict[str, dict[str, Any]]) -> float | None:
         if value >= 0:
             values.append(value)
     return sum(values) if values else None
+
+
+class StoredCounterGuard(CounterGuard):
+    """A counter guard whose state is kept in Home Assistant's storage.
+
+    The save is throttled, not debounced: ``Store.async_delay_save`` moves a
+    pending write back on every call, and a guard with an offset in use changes
+    on every poll, so its state was written only after five minutes without a
+    change or at a clean stop. On a site it stayed four days old, and a hard power cut
+    then brought that state back. A write is therefore scheduled only when none
+    is pending; it saves the state as it is when it runs, at most
+    ``COUNTER_GUARD_SAVE_DELAY`` after the change. Home Assistant still writes a
+    pending one when it stops. Without a storage key nothing is loaded or saved.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        storage_key: str | None,
+        keys: Iterable[str],
+        signed_keys: Iterable[str] = (),
+    ) -> None:
+        super().__init__(keys, on_change=self._schedule_save, signed_keys=signed_keys)
+        self._hass = hass
+        self._store: Store | None = (
+            Store(hass, COUNTER_GUARD_STORAGE_VERSION, storage_key) if storage_key else None
+        )
+        self._loaded = self._store is None
+        # Loop time by which the pending write runs; None before the first one
+        self._save_due: float | None = None
+
+    async def async_load_once(self) -> None:
+        """Restore the saved state, on the first call only."""
+        if not self._loaded and self._store is not None:
+            self.load(await self._store.async_load())
+            self._loaded = True
+
+    @callback
+    def _schedule_save(self) -> None:
+        if self._store is None:
+            return
+        now = self._hass.loop.time()
+        if self._save_due is not None and now < self._save_due:
+            return
+        self._save_due = now + COUNTER_GUARD_SAVE_DELAY
+        self._store.async_delay_save(self.as_dict, COUNTER_GUARD_SAVE_DELAY)
+
 
 # Grouping key for batched queries: one InfluxDB round-trip per distinct group.
 _QueryGroup = tuple[str, str, str]  # (bucket, measurement, range_start)
@@ -145,29 +194,24 @@ class SolarCubeDataCoordinator(_SolarCubeCoordinator):
         super().__init__(hass, api, entry_data, "data", UPDATE_INTERVAL)
         # Every lifetime counter (state_class total_increasing, or marked
         # lifetime_counter) is published without its falls; the kWh totals and
-        # the period meters read the same values. Without an entry id the state
-        # is not saved.
-        self.counter_guard = CounterGuard(
+        # the period meters read the same values. A signed total (marked
+        # signed_total) keeps its falls. Without an entry id the state is not
+        # saved.
+        self.counter_guard = StoredCounterGuard(
+            hass,
+            counter_guard_storage_key(entry_id) if entry_id else None,
             (
                 definition["key"]
                 for definition in sensor_definitions
                 if definition.get("state_class") == "total_increasing"
                 or definition.get("lifetime_counter")
             ),
-            on_change=self._schedule_counter_guard_save,
+            signed_keys=(
+                definition["key"]
+                for definition in sensor_definitions
+                if definition.get("signed_total")
+            ),
         )
-        self._counter_guard_store: Store | None = (
-            Store(hass, COUNTER_GUARD_STORAGE_VERSION, counter_guard_storage_key(entry_id))
-            if entry_id
-            else None
-        )
-        self._counter_guard_loaded = self._counter_guard_store is None
-
-    def _schedule_counter_guard_save(self) -> None:
-        if self._counter_guard_store is not None:
-            self._counter_guard_store.async_delay_save(
-                self.counter_guard.as_dict, COUNTER_GUARD_SAVE_DELAY
-            )
 
     def _bucket_for(self, definition: dict[str, Any]) -> str:
         """Resolve a definition's logical source to the configured bucket name.
@@ -215,9 +259,7 @@ class SolarCubeDataCoordinator(_SolarCubeCoordinator):
         return groups
 
     async def _async_fetch(self) -> dict[str, Any]:
-        if not self._counter_guard_loaded and self._counter_guard_store is not None:
-            self.counter_guard.load(await self._counter_guard_store.async_load())
-            self._counter_guard_loaded = True
+        await self.counter_guard.async_load_once()
         groups = self._query_groups()
         fallback_groups = self._fallback_groups()
 
@@ -431,27 +473,17 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         # The chargers' energy together is a lifetime counter with long-term
         # statistics (the energy flow card reads it per period): published without
         # its falls, as the main coordinator does with its totals.
-        self.counter_guard = CounterGuard(
-            (EV_ENERGY_TOTAL_KEY,), on_change=self._schedule_counter_guard_save
+        self.counter_guard = StoredCounterGuard(
+            hass,
+            ev_counter_guard_storage_key(entry_id) if entry_id else None,
+            (EV_ENERGY_TOTAL_KEY,),
         )
-        self._counter_guard_store: Store | None = (
-            Store(hass, COUNTER_GUARD_STORAGE_VERSION, ev_counter_guard_storage_key(entry_id))
-            if entry_id
-            else None
-        )
-        self._counter_guard_loaded = self._counter_guard_store is None
         self._profile: dict[str, Any] = {}
         self._profile_checked: Any = None
         self._sessions: dict[str, dict[str, Any]] = {}
         self._sessions_checked: Any = None
         self._sessions_for: set[str] = set()
         self._hems_charge_kwh: Any = None
-
-    def _schedule_counter_guard_save(self) -> None:
-        if self._counter_guard_store is not None:
-            self._counter_guard_store.async_delay_save(
-                self.counter_guard.as_dict, COUNTER_GUARD_SAVE_DELAY
-            )
 
     async def _async_profile(self) -> dict[str, Any]:
         """The profile fields the EV panel uses, read at most every half hour."""
@@ -483,9 +515,7 @@ class SolarCubeEvCoordinator(_SolarCubeCoordinator):
         data: dict[str, Any] = await self.api.async_get_ev_chargers(
             bucket=self.entry_data[CONF_DATA_BUCKET]
         )
-        if not self._counter_guard_loaded and self._counter_guard_store is not None:
-            self.counter_guard.load(await self._counter_guard_store.async_load())
-            self._counter_guard_loaded = True
+        await self.counter_guard.async_load_once()
         total = ev_energy_total_wh(data["chargers"])
         if total is not None:
             data[EV_ENERGY_TOTAL_KEY] = total

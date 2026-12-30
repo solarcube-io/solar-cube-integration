@@ -73,7 +73,7 @@ from .load_advice import (
     slot_level,
     upcoming,
 )
-from .sensor_definitions import SENSOR_DEFINITIONS, scale_value
+from .sensor_definitions import SENSOR_DEFINITIONS, SIGNED_TOTAL_KEYS, scale_value
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -345,6 +345,7 @@ async def async_setup_entry(
                 source_unit="currency" if savings else "Wh",
                 unit=hass_currency if savings else UnitOfEnergy.KILO_WATT_HOUR,
                 period=period,
+                signed=source_key in SIGNED_TOTAL_KEYS,
             )
         )
 
@@ -748,7 +749,11 @@ class SolarCubeKwhTotalSensor(SolarCubeEntity):
 class SolarCubePeriodMeterSensor(
     CoordinatorEntity[SolarCubeDataCoordinator], RestoreEntity, SensorEntity
 ):
-    """Accumulates the delta of a monotonic source counter over a period.
+    """Accumulates the delta of a source counter over a period.
+
+    A monotonic counter (energy) never makes the period go down: a fall of the
+    source is a reset, banked and rebased on. A signed total (``signed``, the
+    savings) counts its falls, so the period can go down and below zero.
 
     State is recomputed on coordinator updates rather than inside ``native_value``
     so that the entity has no side effects when Home Assistant reads properties.
@@ -768,6 +773,7 @@ class SolarCubePeriodMeterSensor(
         source_unit: str,
         unit: str | None,
         period: str,
+        signed: bool = False,
     ) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{_unique_id_prefix(entry)}_{key}"
@@ -778,6 +784,7 @@ class SolarCubePeriodMeterSensor(
         self._source_unit = source_unit
         self._period = period
         self._key = key
+        self._signed = signed
 
         self._baseline: float | None = None
         self._last_total: float | None = None
@@ -879,16 +886,24 @@ class SolarCubePeriodMeterSensor(
             self._carried = 0.0
         elif self._baseline is None:
             self._baseline = total
-        elif self._last_total is not None and total < self._last_total:
+        elif (
+            not self._signed
+            and self._last_total is not None
+            and total < self._last_total
+        ):
             # The source counter reset. Bank what was accumulated before the
             # reset instead of discarding it, then rebase onto the new counter.
             self._carried += max(self._last_total - self._baseline, 0.0)
             self._baseline = total
 
         self._last_total = total
-        delta = self._carried + max(total - self._baseline, 0.0)
-
-        self._value = round(max(self._convert(delta), 0.0), 5)
+        if self._signed:
+            # Falls are real: no reset, no clamp. A carried amount banked by an
+            # older version stays in.
+            self._value = round(self._convert(self._carried + total - self._baseline), 5)
+        else:
+            delta = self._carried + max(total - self._baseline, 0.0)
+            self._value = round(max(self._convert(delta), 0.0), 5)
         self._attr_last_reset = period_start
         self._attr_extra_state_attributes = {
             ATTR_KEY: self._key,
